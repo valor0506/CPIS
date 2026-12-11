@@ -33,6 +33,9 @@ htmlcov/
 # Local configuration
 .env
 .envrc
+venv/
+.venv/
+ENV/
 
 # Logs
 logs/
