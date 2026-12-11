@@ -91,6 +91,7 @@ class JobMatchResult(BaseModel):
     job_title: Optional[str] = Field(None, description="Title of the matched job position.")
     company: Optional[str] = Field(None, description="Company offering the job position.")
     snippet: str = Field(..., description="Snippet of the matching job text.")
+    explanation: Optional[str] = Field(None, description="Explanation of the candidate-role alignment.")
 
     model_config = ConfigDict(frozen=True)
 

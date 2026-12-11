@@ -34,7 +34,10 @@ class EmbeddingsProvider:
             logger.info("No GEMINI_API_KEY found. Initializing local SentenceTransformer (all-MiniLM-L6-v2)...")
             from sentence_transformers import SentenceTransformer
 
-            self._local_model = SentenceTransformer("all-MiniLM-L6-v2")
+            try:
+                self._local_model = SentenceTransformer("all-MiniLM-L6-v2", local_files_only=True)
+            except Exception:
+                self._local_model = SentenceTransformer("all-MiniLM-L6-v2")
         else:
             logger.info("GEMINI_API_KEY found. Using Google Generative AI Embeddings (text-embedding-004)...")
             import google.generativeai as genai
@@ -124,7 +127,10 @@ class ChromaVectorStore(BaseVectorStore):
 
         self.client = chromadb.PersistentClient(path=db_path)
         self.embeddings_provider = EmbeddingsProvider(gemini_api_key=self.settings.GEMINI_API_KEY)
-        self.collection = self.client.get_or_create_collection(name=collection_name)
+        self.collection = self.client.get_or_create_collection(
+            name=collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
         logger.info(f"Connected to ChromaDB collection '{collection_name}' at path '{db_path}'")
 
     def add_chunks(self, chunks: List[DocumentChunk]) -> None:
@@ -153,39 +159,95 @@ class ChromaVectorStore(BaseVectorStore):
 
     def similarity_search(self, query: str, k: int = 4) -> List[DocumentChunk]:
         """Find top k document chunks matching the query string semantically."""
-        if not query.strip():
+        matches = self.similarity_search_with_scores(query=query, k=k)
+        return [
+            DocumentChunk(
+                id=match["id"],
+                text=match["text"],
+                metadata=match["metadata"],
+            )
+            for match in matches
+        ]
+
+    def similarity_search_with_scores(
+        self,
+        query: str,
+        k: int = 4,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Find top k matching chunks along with vector distances and similarity scores."""
+        if not query.strip() or k <= 0:
             return []
 
-        # Get embedding for query
-        query_embedding = self.embeddings_provider.embed_query(query)
-
         try:
-            results = self.collection.query(
-                query_embeddings=[query_embedding],
-                n_results=k,
-            )
+            count = self.collection.count()
+            if count == 0:
+                return []
 
-            # Reconstruct list of DocumentChunk DTOs from search result structure
-            chunks: List[DocumentChunk] = []
+            n_results = min(k, count)
+            query_embedding = self.embeddings_provider.embed_query(query)
+            query_kwargs: Dict[str, Any] = {
+                "query_embeddings": [query_embedding],
+                "n_results": n_results,
+                "include": ["documents", "metadatas", "distances"],
+            }
+            if where:
+                query_kwargs["where"] = where
 
-            # Chroma query results format: {'ids': [[...]], 'documents': [[...]], 'metadatas': [[...]], ...}
+            results = self.collection.query(**query_kwargs)
+            matches: List[Dict[str, Any]] = []
+
             if results and results.get("ids") and len(results["ids"][0]) > 0:
                 ids = results["ids"][0]
                 documents = results["documents"][0]
                 metadatas = results["metadatas"][0]
+                distances = (results.get("distances") or [[]])[0]
 
                 for idx in range(len(ids)):
-                    chunks.append(
-                        DocumentChunk(
-                            id=ids[idx],
-                            text=documents[idx],
-                            metadata=metadatas[idx],
-                        )
+                    distance = float(distances[idx]) if idx < len(distances) else None
+                    score = round(max(0.0, 1.0 - distance), 4) if distance is not None else None
+                    matches.append(
+                        {
+                            "id": ids[idx],
+                            "text": documents[idx],
+                            "metadata": metadatas[idx] or {},
+                            "distance": distance,
+                            "score": score,
+                        }
                     )
 
-            return chunks
+            return matches
+        except IngestionException:
+            raise
         except Exception as e:
             raise IngestionException(f"ChromaDB query failed: {str(e)}", original_exception=e)
+
+    def get_document_chunks(self, sha256: str) -> List[DocumentChunk]:
+        """Retrieve all stored chunks for a document SHA-256 ordered by chunk_index."""
+        if not sha256:
+            return []
+
+        try:
+            results = self.collection.get(
+                where={"sha256": sha256},
+                include=["documents", "metadatas"],
+            )
+            ids = results.get("ids") or []
+            documents = results.get("documents") or []
+            metadatas = results.get("metadatas") or []
+
+            chunks = [
+                DocumentChunk(
+                    id=ids[idx],
+                    text=documents[idx],
+                    metadata=metadatas[idx] or {},
+                )
+                for idx in range(len(ids))
+            ]
+            chunks.sort(key=lambda c: int(c.metadata.get("chunk_index", 0)))
+            return chunks
+        except Exception as e:
+            raise IngestionException(f"ChromaDB fetch failed: {str(e)}", original_exception=e)
 
     def delete_document(self, sha256: str) -> None:
         """Remove all chunks tagged with the given original file hash."""

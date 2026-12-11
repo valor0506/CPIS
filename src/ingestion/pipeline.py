@@ -5,13 +5,14 @@ and vector database indexing into a unified execution flow.
 """
 
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional, Tuple
 
 from src.core.logger.logger import setup_logger
 from src.ingestion.loaders.pdf_loader import PDFDocumentLoader
 from src.ingestion.parsers.chunker import DocumentChunker
 from src.ingestion.parsers.document_parser import StandardDocumentParser
 from src.ingestion.validators.file_validator import PDFFileValidator
+from src.models.schemas.schemas import Document, DocumentChunk
 from src.storage.vector_store import BaseVectorStore, ChromaVectorStore
 
 logger = setup_logger("ingestion_pipeline")
@@ -35,14 +36,14 @@ class IngestionPipeline:
         self.chunker = chunker or DocumentChunker()
         self.vector_store = vector_store or ChromaVectorStore()
 
-    def ingest_file(self, file_path: Path) -> str:
-        """Execute the ingestion flow: validate, load, parse, chunk, and index into vector store.
+    def ingest_file_with_details(self, file_path: Path) -> Tuple[Document, List[DocumentChunk]]:
+        """Execute the ingestion flow and return the cleaned document and chunks.
 
         Args:
             file_path: Absolute path to the PDF document.
 
         Returns:
-            str: SHA-256 fingerprint of the ingested document on success.
+            Tuple of cleaned Document and generated DocumentChunk list.
         """
         logger.info(f"Initiating ingestion pipeline for: {file_path}")
 
@@ -63,4 +64,16 @@ class IngestionPipeline:
         self.vector_store.add_chunks(chunks)
 
         logger.info(f"Ingestion successful for {file_path}. Document SHA-256: {sha256}")
-        return sha256
+        return cleaned_document, chunks
+
+    def ingest_file(self, file_path: Path) -> str:
+        """Execute the ingestion flow: validate, load, parse, chunk, and index into vector store.
+
+        Args:
+            file_path: Absolute path to the PDF document.
+
+        Returns:
+            str: SHA-256 fingerprint of the ingested document on success.
+        """
+        cleaned_document, _ = self.ingest_file_with_details(file_path)
+        return cleaned_document.metadata.sha256

@@ -28,15 +28,19 @@ class Settings(BaseModel):
 
     # Storage and Vector DB configuration
     VECTOR_DB_PATH: str = Field(default="data/chroma")
-    
+    JOBS_COLLECTION_NAME: str = Field(default="jobs")
+
     # Ingestion constraints
     FILE_UPLOAD_MAX_SIZE_MB: int = Field(default=10)
     MAX_REVISION_COUNT: int = Field(default=3)
 
     # API Keys & Third-party integrations
     GEMINI_API_KEY: Optional[str] = Field(default=None)
+    GEMINI_MODEL: str = Field(default="gemini-2.5-flash")
+    GEMINI_EMBEDDING_MODEL: str = Field(default="models/text-embedding-004")
     GOOGLE_SHEETS_SPREADSHEET_ID: Optional[str] = Field(default=None)
     GOOGLE_APPLICATION_CREDENTIALS: Optional[str] = Field(default=None)
+    ALLOWED_ORIGINS: str = Field(default="http://localhost:5173,http://127.0.0.1:5173")
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 
@@ -60,11 +64,15 @@ def get_settings() -> Settings:
                 "LOG_LEVEL": os.getenv("LOG_LEVEL", "INFO"),
                 "LOG_FILE_PATH": os.getenv("LOG_FILE_PATH", "logs/cpis.log"),
                 "VECTOR_DB_PATH": os.getenv("VECTOR_DB_PATH", "data/chroma"),
+                "JOBS_COLLECTION_NAME": os.getenv("JOBS_COLLECTION_NAME", "jobs"),
                 "FILE_UPLOAD_MAX_SIZE_MB": int(os.getenv("FILE_UPLOAD_MAX_SIZE_MB", "10")),
                 "MAX_REVISION_COUNT": int(os.getenv("MAX_REVISION_COUNT", "3")),
                 "GEMINI_API_KEY": os.getenv("GEMINI_API_KEY"),
+                "GEMINI_MODEL": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+                "GEMINI_EMBEDDING_MODEL": os.getenv("GEMINI_EMBEDDING_MODEL", "models/text-embedding-004"),
                 "GOOGLE_SHEETS_SPREADSHEET_ID": os.getenv("GOOGLE_SHEETS_SPREADSHEET_ID"),
                 "GOOGLE_APPLICATION_CREDENTIALS": os.getenv("GOOGLE_APPLICATION_CREDENTIALS"),
+                "ALLOWED_ORIGINS": os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"),
             }
             _settings = Settings(**settings_data)
         except ValidationError as e:
