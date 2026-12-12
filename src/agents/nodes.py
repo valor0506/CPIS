@@ -8,7 +8,8 @@ import json
 import re
 from typing import Dict, Any, List
 
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 
 from src.core.config.config import get_settings
 from src.core.exceptions.exceptions import AgentException
@@ -18,6 +19,11 @@ from src.storage.vector_store import ChromaVectorStore
 from src.agents.state import AgentState
 
 logger = setup_logger("agent_nodes")
+
+
+def _get_genai_client(api_key: str) -> genai.Client:
+    """Create a Google GenAI client for the given API key."""
+    return genai.Client(api_key=api_key)
 
 
 def classify_document(state: AgentState) -> Dict[str, Any]:
@@ -40,8 +46,7 @@ def classify_document(state: AgentState) -> Dict[str, Any]:
         raise AgentException("GEMINI_API_KEY is not set. Cannot run agentic classification.")
 
     try:
-        genai.configure(api_key=settings.GEMINI_API_KEY)
-        model = genai.GenerativeModel("gemini-1.5-flash")
+        client = _get_genai_client(settings.GEMINI_API_KEY)
 
         prompt = (
             f"Analyze the following text and determine if it appears to be a resume or CV. "
@@ -49,18 +54,19 @@ def classify_document(state: AgentState) -> Dict[str, Any]:
             f"Text:\n{truncated_content}"
         )
 
-        response = model.generate_content(
-            prompt,
-            generation_config={
-                "response_mime_type": "application/json",
-                "response_schema": {
+        response = client.models.generate_content(
+            model=settings.GEMINI_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema={
                     "type": "OBJECT",
                     "properties": {
                         "is_resume": {"type": "BOOLEAN"}
                     },
-                    "required": ["is_resume"]
-                }
-            }
+                    "required": ["is_resume"],
+                },
+            ),
         )
 
         res_json = json.loads(response.text)
@@ -98,8 +104,7 @@ def extract_resume(state: AgentState) -> Dict[str, Any]:
         raise AgentException("GEMINI_API_KEY is not set. Cannot run agentic resume extraction.")
 
     try:
-        genai.configure(api_key=settings.GEMINI_API_KEY)
-        model = genai.GenerativeModel("gemini-1.5-flash")
+        client = _get_genai_client(settings.GEMINI_API_KEY)
 
         prompt = f"Extract structured resume information from the following resume text:\n\n{content}\n\n"
         if errors:
@@ -108,12 +113,13 @@ def extract_resume(state: AgentState) -> Dict[str, Any]:
                 prompt += f"- {err}\n"
             prompt += "\nPlease pay close attention to these errors, correct them, and output a valid JSON matching the schema."
 
-        response = model.generate_content(
-            prompt,
-            generation_config={
-                "response_mime_type": "application/json",
-                "response_schema": ResumeSchema
-            }
+        response = client.models.generate_content(
+            model=settings.GEMINI_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=ResumeSchema,
+            ),
         )
 
         # Parse extracted json to Pydantic model
@@ -123,7 +129,7 @@ def extract_resume(state: AgentState) -> Dict[str, Any]:
         return {
             "extracted_data": extracted_data,
             "revision_count": revision + 1,
-            "messages": [("assistant", response.text)]
+            "messages": [("assistant", response.text)],
         }
 
     except Exception as e:
@@ -222,8 +228,7 @@ def match_job(state: AgentState) -> Dict[str, Any]:
         # If Gemini is configured, use it to grade the semantic alignment
         if settings.GEMINI_API_KEY:
             try:
-                genai.configure(api_key=settings.GEMINI_API_KEY)
-                model = genai.GenerativeModel("gemini-1.5-flash")
+                client = _get_genai_client(settings.GEMINI_API_KEY)
 
                 profile_summary = f"Skills: {data.skills}\nExperience: {[{'title': e.job_title, 'company': e.company, 'desc': e.description} for e in data.experience]}"
                 prompt = (
@@ -234,9 +239,10 @@ def match_job(state: AgentState) -> Dict[str, Any]:
                     f"Format your output as a JSON object with keys: 'score' (float) and 'explanation' (string)."
                 )
 
-                response = model.generate_content(
-                    prompt,
-                    generation_config={"response_mime_type": "application/json"}
+                response = client.models.generate_content(
+                    model=settings.GEMINI_MODEL,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_mime_type="application/json"),
                 )
                 res_json = json.loads(response.text)
                 score = float(res_json.get("score", 0.5))
@@ -254,7 +260,8 @@ def match_job(state: AgentState) -> Dict[str, Any]:
                 score=score,
                 job_title=job_title,
                 company=company,
-                snippet=chunk.text
+                snippet=chunk.text,
+                explanation=explanation,
             )
         )
 

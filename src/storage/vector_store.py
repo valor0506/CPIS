@@ -21,14 +21,20 @@ logger = setup_logger("vector_store")
 class EmbeddingsProvider:
     """Wrapper to provide embeddings using Google Gemini API or local sentence-transformers."""
 
-    def __init__(self, gemini_api_key: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        gemini_api_key: Optional[str] = None,
+        embedding_model: str = "models/text-embedding-004",
+    ) -> None:
         """Initialize the embeddings provider.
 
         If gemini_api_key is provided, use Google Generative AI embeddings (cloud).
         Otherwise, fall back to local sentence-transformers (offline).
         """
         self.gemini_api_key = gemini_api_key
+        self.embedding_model = embedding_model
         self._local_model = None
+        self._genai_client = None
 
         if not self.gemini_api_key:
             logger.info("No GEMINI_API_KEY found. Initializing local SentenceTransformer (all-MiniLM-L6-v2)...")
@@ -39,10 +45,10 @@ class EmbeddingsProvider:
             except Exception:
                 self._local_model = SentenceTransformer("all-MiniLM-L6-v2")
         else:
-            logger.info("GEMINI_API_KEY found. Using Google Generative AI Embeddings (text-embedding-004)...")
-            import google.generativeai as genai
+            logger.info(f"GEMINI_API_KEY found. Using Google GenAI Embeddings ({self.embedding_model})...")
+            from google import genai
 
-            genai.configure(api_key=self.gemini_api_key)
+            self._genai_client = genai.Client(api_key=self.gemini_api_key)
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         """Generate embeddings for a list of document texts."""
@@ -51,15 +57,14 @@ class EmbeddingsProvider:
 
         if self.gemini_api_key:
             try:
-                import google.generativeai as genai
+                from google.genai import types
 
-                response = genai.embed_content(
-                    model="models/text-embedding-004",
-                    content=texts,
-                    task_type="retrieval_document",
+                response = self._genai_client.models.embed_content(
+                    model=self.embedding_model,
+                    contents=texts,
+                    config=types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
                 )
-                # Google Generative AI returns results inside 'embedding' key
-                return response["embedding"]
+                return [list(emb.values) for emb in response.embeddings]
             except Exception as e:
                 raise IngestionException(f"Failed to generate Gemini embeddings: {str(e)}", original_exception=e)
         else:
@@ -75,14 +80,14 @@ class EmbeddingsProvider:
         """Generate embedding for a single query text."""
         if self.gemini_api_key:
             try:
-                import google.generativeai as genai
+                from google.genai import types
 
-                response = genai.embed_content(
-                    model="models/text-embedding-004",
-                    content=text,
-                    task_type="retrieval_query",
+                response = self._genai_client.models.embed_content(
+                    model=self.embedding_model,
+                    contents=text,
+                    config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY"),
                 )
-                return response["embedding"]
+                return list(response.embeddings[0].values)
             except Exception as e:
                 raise IngestionException(f"Failed to generate Gemini query embedding: {str(e)}", original_exception=e)
         else:
@@ -126,7 +131,10 @@ class ChromaVectorStore(BaseVectorStore):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
 
         self.client = chromadb.PersistentClient(path=db_path)
-        self.embeddings_provider = EmbeddingsProvider(gemini_api_key=self.settings.GEMINI_API_KEY)
+        self.embeddings_provider = EmbeddingsProvider(
+            gemini_api_key=self.settings.GEMINI_API_KEY,
+            embedding_model=self.settings.GEMINI_EMBEDDING_MODEL,
+        )
         self.collection = self.client.get_or_create_collection(
             name=collection_name,
             metadata={"hnsw:space": "cosine"},

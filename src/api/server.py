@@ -115,10 +115,12 @@ async def upload_resume(file: UploadFile = File(...)) -> Dict[str, Any]:
 
     except ValidationException as e:
         logger.warning(f"Validation failed for uploaded resume '{safe_filename}': {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=e.message)
     except IngestionException as e:
         logger.warning(f"Ingestion failed for uploaded resume '{safe_filename}': {e}")
-        raise HTTPException(status_code=422, detail=str(e))
+        if isinstance(e.original_exception, ValidationException):
+            raise HTTPException(status_code=400, detail=e.original_exception.message)
+        raise HTTPException(status_code=422, detail=e.message)
     except Exception as e:
         logger.error(f"Unexpected error processing uploaded resume: {e}")
         raise HTTPException(status_code=500, detail="Internal error while processing resume.")
