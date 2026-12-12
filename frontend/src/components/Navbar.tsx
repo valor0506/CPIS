@@ -20,7 +20,7 @@ export function Navbar() {
       <div style={{ display: "flex", gap: 36, alignItems: "center" }}>
         <Link to="/#how" style={navStyle}>Approach</Link>
         <Link to="/upload" style={{ ...navStyle, color: loc.pathname === "/upload" ? "#fff" : "#888" }}>Upload</Link>
-        <Link to="/#how" style={navStyle}>How It Works</Link>
+        <Link to="/applications" style={{ ...navStyle, color: loc.pathname === "/applications" ? "#fff" : "#888" }}>Tracker</Link>
         <a href="https://github.com/valor0506/CPIS" target="_blank" rel="noreferrer" style={navStyle}>GitHub</a>
       </div>
       <Link to="/upload" style={{

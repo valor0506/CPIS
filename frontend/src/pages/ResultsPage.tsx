@@ -1,39 +1,85 @@
-import { useLocation, useParams, useNavigate, Link } from "react-router-dom";
+import { useLocation, useParams, useNavigate, useSearchParams, Link } from "react-router-dom";
 import { useEffect, useState } from "react";
 import {
+  analyzeApplication,
   API_BASE_URL,
+  getApplicationById,
+  sendPrepChat,
+  updateApplication,
   type AgentRunResponse,
+  type ApplicationStatus,
+  type ChatTurn,
+  type JobApplicationRecord,
   type UploadResumeResponse,
   type VectorMatchItem,
   type VectorSearchResponse,
 } from "../lib/api";
 
-type Tab = "phase1" | "phase2" | "phase3";
+type Tab = "phase1" | "phase2" | "phase3" | "phase4";
 
 const TAB_LABELS: Record<Tab, string> = {
   phase1: "01 — Document Data",
   phase2: "02 — Vector Chunks",
   phase3: "03 — Agent Output",
+  phase4: "04 — Role Research & Prep",
 };
 
 export function ResultsPage() {
   const { sha256 } = useParams();
   const { state } = useLocation();
+  const [searchParams] = useSearchParams();
   const nav = useNavigate();
+
+  const initialTabParam = searchParams.get("tab");
+  const initialAppId = searchParams.get("appId");
+  const initialTab: Tab =
+    initialTabParam === "phase2" ||
+    initialTabParam === "phase3" ||
+    initialTabParam === "phase4"
+      ? initialTabParam
+      : "phase1";
 
   const initialResult = (state as { result?: UploadResumeResponse } | null)?.result ?? null;
   const [result, setResult] = useState<UploadResumeResponse | null>(initialResult);
   const [loadingDoc, setLoadingDoc] = useState(!initialResult && Boolean(sha256));
   const [docLoadError, setDocLoadError] = useState("");
 
-  const [tab, setTab] = useState<Tab>("phase1");
-  const [agentResult, setAgentResult] = useState<AgentRunResponse | null>(null);
+  const [tab, setTab] = useState<Tab>(initialTab);
+  const [agentResult, setAgentResult] = useState<AgentRunResponse | null>(
+    initialResult?.extracted_data
+      ? {
+          status: "success",
+          document_id: initialResult.sha256,
+          is_resume: true,
+          extracted_data: initialResult.extracted_data,
+          validation_errors: [],
+          revision_count: 1,
+          matched_jobs: [],
+        }
+      : null
+  );
   const [agentRunning, setAgentRunning] = useState(false);
   const [agentError, setAgentError] = useState("");
   const [chunkQuery, setChunkQuery] = useState("");
   const [chunkResults, setChunkResults] = useState<VectorMatchItem[] | null>(null);
   const [chunkError, setChunkError] = useState("");
   const [chunkSearching, setChunkSearching] = useState(false);
+
+  // Stage 2: Target Role Research & Prep Chat state
+  const [company, setCompany] = useState("");
+  const [roleTitle, setRoleTitle] = useState("");
+  const [jobUrl, setJobUrl] = useState("");
+  const [jobDescription, setJobDescription] = useState("");
+  const [researchRunning, setResearchRunning] = useState(false);
+  const [researchError, setResearchError] = useState("");
+  const [trackedApp, setTrackedApp] = useState<JobApplicationRecord | null>(null);
+  const [statusSyncMsg, setStatusSyncMsg] = useState("");
+  const [updatingStatus, setUpdatingStatus] = useState(false);
+
+  const [chatInput, setChatInput] = useState("");
+  const [chatHistory, setChatHistory] = useState<ChatTurn[]>([]);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatError, setChatError] = useState("");
 
   useEffect(() => {
     if (initialResult || !sha256) return;
@@ -48,7 +94,19 @@ export function ResultsPage() {
         return (await res.json()) as UploadResumeResponse;
       })
       .then((data) => {
-        if (!cancelled) setResult(data);
+        if (cancelled) return;
+        setResult(data);
+        if (data.extracted_data) {
+          setAgentResult({
+            status: "success",
+            document_id: data.sha256,
+            is_resume: true,
+            extracted_data: data.extracted_data,
+            validation_errors: [],
+            revision_count: 1,
+            matched_jobs: [],
+          });
+        }
       })
       .catch((e: unknown) => {
         if (!cancelled) setDocLoadError(e instanceof Error ? e.message : "Failed to load document");
@@ -62,11 +120,32 @@ export function ResultsPage() {
     };
   }, [initialResult, sha256]);
 
+  useEffect(() => {
+    if (!initialAppId) return;
+    let cancelled = false;
+    getApplicationById(initialAppId)
+      .then((res) => {
+        if (cancelled) return;
+        const app = res.application;
+        setTrackedApp(app);
+        setCompany(app.company);
+        setRoleTitle(app.role_title);
+        setJobUrl(app.job_url ?? "");
+        setJobDescription(app.job_description);
+      })
+      .catch(() => {
+        // Ignore missing app ID silently
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialAppId]);
+
   if (loadingDoc) {
     return (
       <div style={{ minHeight: "calc(100vh - 62px)", background: "#0B0B0B", padding: "80px 48px" }}>
         <p style={{ fontSize: 11, color: "#888", letterSpacing: "0.12em", textTransform: "uppercase" as const, marginBottom: 16 }}>Loading Document</p>
-        <p style={{ fontSize: 14, color: "#ccc", fontFamily: "JetBrains Mono, monospace" }}>Fetching {sha256} from ChromaDB...</p>
+        <p style={{ fontSize: 14, color: "#ccc", fontFamily: "JetBrains Mono, monospace" }}>Fetching {sha256} from storage...</p>
       </div>
     );
   }
@@ -142,11 +221,91 @@ export function ResultsPage() {
     }
   };
 
+  const runRoleResearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sha256 || !company.trim() || !roleTitle.trim() || !jobDescription.trim()) {
+      setResearchError("Company, role title, and job description are required.");
+      return;
+    }
+    setResearchRunning(true);
+    setResearchError("");
+    setStatusSyncMsg("");
+    setChatHistory([]);
+    try {
+      const res = await analyzeApplication({
+        resume_sha256: sha256,
+        company: company.trim(),
+        role_title: roleTitle.trim(),
+        job_description: jobDescription.trim(),
+        job_url: jobUrl.trim() || undefined,
+        status: "researching",
+        resume_text: documentText,
+      });
+      setTrackedApp(res.application);
+      setStatusSyncMsg("Saved to Application Tracker as Researching.");
+    } catch (err: unknown) {
+      setResearchError(err instanceof Error ? err.message : "Role research failed");
+    } finally {
+      setResearchRunning(false);
+    }
+  };
+
+  const changeTrackedStatus = async (nextStatus: ApplicationStatus) => {
+    if (!trackedApp) return;
+    setUpdatingStatus(true);
+    setStatusSyncMsg("");
+    try {
+      const res = await updateApplication(trackedApp.id, { status: nextStatus });
+      setTrackedApp(res.application);
+      if (res.sheets_sync?.synced) {
+        setStatusSyncMsg(`Marked ${nextStatus.toUpperCase()} and synced to Google Sheets.`);
+      } else if (nextStatus === "applied") {
+        setStatusSyncMsg(`Marked APPLIED in SQLite (${res.sheets_sync?.reason ?? "Sheets not configured"}).`);
+      } else {
+        setStatusSyncMsg(`Updated status to ${nextStatus.toUpperCase()}.`);
+      }
+    } catch (err: unknown) {
+      setResearchError(err instanceof Error ? err.message : "Failed to update status");
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const askPrepCoach = async (questionText?: string) => {
+    const q = (questionText ?? chatInput).trim();
+    if (!trackedApp || !q) return;
+    setChatLoading(true);
+    setChatError("");
+    const nextHistory: ChatTurn[] = [...chatHistory, { role: "user", content: q }];
+    setChatHistory(nextHistory);
+    if (!questionText) setChatInput("");
+    try {
+      const res = await sendPrepChat(trackedApp.id, q, chatHistory);
+      setChatHistory([...nextHistory, { role: "assistant", content: res.answer }]);
+    } catch (err: unknown) {
+      setChatError(err instanceof Error ? err.message : "Prep chat failed");
+    } finally {
+      setChatLoading(false);
+    }
+  };
+
   const border = "1px solid #1a1a1a";
   const mono: React.CSSProperties = { fontFamily: "JetBrains Mono, monospace", fontSize: 12, color: "#888" };
   const kicker: React.CSSProperties = { fontSize: 11, fontWeight: 600, letterSpacing: "0.12em", textTransform: "uppercase" as const, color: "#888", marginBottom: 8 };
+  const fieldStyle: React.CSSProperties = {
+    width: "100%",
+    background: "#111",
+    border: "1px solid #222",
+    color: "#fff",
+    padding: "12px 16px",
+    fontSize: 14,
+    fontFamily: "Barlow, sans-serif",
+    outline: "none",
+  };
 
   const extracted = agentResult?.extracted_data ?? null;
+  const fit = trackedApp?.fit_analysis ?? null;
+  const brief = trackedApp?.research_brief ?? null;
 
   return (
     <div style={{ minHeight: "calc(100vh - 62px)", background: "#0B0B0B" }}>
@@ -170,20 +329,25 @@ export function ResultsPage() {
             </div>
           ))}
         </div>
-        <button onClick={() => nav("/upload")} style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" as const, background: "transparent", color: "#888", border: "1px solid #222", cursor: "pointer", padding: "10px 20px" }}>
-          &larr; Upload Another
-        </button>
+        <div style={{ display: "flex", gap: 12 }}>
+          <Link to="/applications" style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" as const, color: "#fff", border: "1px solid #333", textDecoration: "none", padding: "10px 20px" }}>
+            Tracker &rarr;
+          </Link>
+          <button onClick={() => nav("/upload")} style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" as const, background: "transparent", color: "#888", border: "1px solid #222", cursor: "pointer", padding: "10px 20px" }}>
+            &larr; Upload Another
+          </button>
+        </div>
       </div>
 
       {/* Tabs */}
-      <div style={{ display: "flex", borderBottom: border }}>
+      <div style={{ display: "flex", borderBottom: border, overflowX: "auto" as const }}>
         {(Object.keys(TAB_LABELS) as Tab[]).map((t) => (
           <button key={t} onClick={() => setTab(t)} style={{
             padding: "20px 32px", borderRight: border,
             fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" as const,
             background: "transparent", color: tab === t ? "#fff" : "#555",
             border: "none", borderBottom: tab === t ? "2px solid #2200FF" : "2px solid transparent",
-            cursor: "pointer",
+            cursor: "pointer", whiteSpace: "nowrap" as const,
           }}>
             {TAB_LABELS[t]}
           </button>
@@ -352,40 +516,336 @@ export function ResultsPage() {
                   </div>
                 )}
 
-                {agentResult.matched_jobs.length > 0 ? (
-                  <div>
-                    <p style={{ ...kicker, marginBottom: 24 }}>Matched Roles — Ranked by Relevance</p>
-                    {agentResult.matched_jobs.map((job, i) => (
-                      <div key={job.job_id || i} style={{ borderTop: border, padding: "28px 0", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 24 }}>
-                        <div>
-                          <p style={{ fontSize: 18, fontWeight: 800, marginBottom: 8 }}>{job.job_title ?? "Matched Role"}</p>
-                          <p style={{ fontSize: 13, color: "#888", marginBottom: 8 }}>{job.company ?? ""}</p>
-                          {job.explanation && <p style={{ fontSize: 13, color: "#ccc", lineHeight: 1.6 }}>{job.explanation}</p>}
-                        </div>
-                        <div style={{ textAlign: "right" as const, flexShrink: 0 }}>
-                          <p style={{ fontSize: 28, fontWeight: 900, color: "#2200FF" }}>
-                            {`${Math.round(job.score * 100)}%`}
-                          </p>
-                          <p style={{ fontSize: 11, color: "#555", letterSpacing: "0.08em", textTransform: "uppercase" as const }}>match</p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p style={{ fontSize: 13, color: "#666", borderTop: border, paddingTop: 24 }}>
-                    No indexed jobs found in ChromaDB collection &ldquo;jobs&rdquo; yet.
+                <div style={{ borderTop: border, paddingTop: 24 }}>
+                  <p style={{ fontSize: 13, color: "#888", marginBottom: 16 }}>
+                    Ready to match this resume against a real target company &amp; role?
                   </p>
+                  <button
+                    onClick={() => setTab("phase4")}
+                    style={{ background: "#2200FF", color: "#fff", border: "none", cursor: "pointer", fontSize: 12, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" as const, padding: "12px 24px" }}
+                  >
+                    Open Role Research &amp; Prep &rarr;
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Phase 4 / Stage 2 */}
+        {tab === "phase4" && (
+          <div style={{ maxWidth: 960 }}>
+            <h2 style={{ fontSize: "clamp(2rem,3vw,3.5rem)", fontWeight: 900, letterSpacing: "-0.02em", marginBottom: 12 }}>
+              Target role research &amp; interview prep.
+            </h2>
+            <p style={{ fontSize: 14, color: "#888", marginBottom: 40, lineHeight: 1.6 }}>
+              Enter a company and role you&apos;re considering. CPIS scores your resume fit, searches the web for compensation, interview difficulty, and likely questions, then lets you track it as Researching or Applied.
+            </p>
+
+            {/* Target Role Input Form */}
+            <form onSubmit={runRoleResearch} style={{ border, padding: 28, marginBottom: 40, background: "#0e0e0e" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
+                <div>
+                  <label style={kicker}>Company *</label>
+                  <input
+                    value={company}
+                    onChange={(e) => setCompany(e.target.value)}
+                    placeholder="e.g. Stripe, Google, Anthropic"
+                    style={fieldStyle}
+                    required
+                  />
+                </div>
+                <div>
+                  <label style={kicker}>Role Title *</label>
+                  <input
+                    value={roleTitle}
+                    onChange={(e) => setRoleTitle(e.target.value)}
+                    placeholder="e.g. Backend Engineer, SDE II"
+                    style={fieldStyle}
+                    required
+                  />
+                </div>
+              </div>
+              <div style={{ marginBottom: 16 }}>
+                <label style={kicker}>Job Posting URL (optional)</label>
+                <input
+                  value={jobUrl}
+                  onChange={(e) => setJobUrl(e.target.value)}
+                  placeholder="https://..."
+                  style={fieldStyle}
+                />
+              </div>
+              <div style={{ marginBottom: 20 }}>
+                <label style={kicker}>Job Description / Requirements *</label>
+                <textarea
+                  value={jobDescription}
+                  onChange={(e) => setJobDescription(e.target.value)}
+                  placeholder="Paste the job description, skills, and responsibilities here..."
+                  rows={6}
+                  style={{ ...fieldStyle, resize: "vertical" as const, lineHeight: 1.6 }}
+                  required
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={researchRunning}
+                style={{
+                  background: "#2200FF",
+                  color: "#fff",
+                  border: "none",
+                  cursor: researchRunning ? "wait" : "pointer",
+                  fontSize: 12,
+                  fontWeight: 700,
+                  letterSpacing: "0.12em",
+                  textTransform: "uppercase" as const,
+                  padding: "14px 32px",
+                }}
+              >
+                {researchRunning ? "Researching Company & Analyzing Fit..." : "Research Role & Analyze Fit →"}
+              </button>
+            </form>
+
+            {researchError && (
+              <p style={{ ...mono, color: "#ef4444", marginBottom: 24 }}>Error: {researchError}</p>
+            )}
+            {statusSyncMsg && (
+              <p style={{ ...mono, color: "#22c55e", marginBottom: 24 }}>{statusSyncMsg}</p>
+            )}
+
+            {trackedApp && fit && brief && (
+              <div>
+                {/* Top Summary & Status Actions */}
+                <div style={{ border, padding: 28, marginBottom: 32, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" as const, gap: 24 }}>
+                  <div style={{ display: "flex", gap: 40, flexWrap: "wrap" as const }}>
+                    <div>
+                      <p style={kicker}>Fit Score</p>
+                      <p style={{ fontSize: 32, fontWeight: 900, color: "#2200FF" }}>
+                        {Math.round(fit.fit_score * 100)}%
+                      </p>
+                    </div>
+                    <div>
+                      <p style={kicker}>Salary Estimate</p>
+                      <p style={{ fontSize: 16, fontWeight: 700, color: "#fff", maxWidth: 240 }}>
+                        {brief.salary_estimate}
+                      </p>
+                    </div>
+                    <div>
+                      <p style={kicker}>Difficulty</p>
+                      <p style={{ fontSize: 16, fontWeight: 700, color: "#f59e0b", maxWidth: 240 }}>
+                        {brief.interview_difficulty}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+                    <button
+                      type="button"
+                      disabled={updatingStatus}
+                      onClick={() => changeTrackedStatus("researching")}
+                      style={{
+                        background: trackedApp.status === "researching" ? "#fff" : "transparent",
+                        color: trackedApp.status === "researching" ? "#0B0B0B" : "#888",
+                        border: "1px solid #333",
+                        padding: "12px 20px",
+                        fontSize: 11,
+                        fontWeight: 700,
+                        letterSpacing: "0.1em",
+                        textTransform: "uppercase" as const,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {trackedApp.status === "researching" ? "✓ Researching" : "Just Researching"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={updatingStatus}
+                      onClick={() => changeTrackedStatus("applied")}
+                      style={{
+                        background: trackedApp.status === "applied" ? "#22c55e" : "#2200FF",
+                        color: trackedApp.status === "applied" ? "#0B0B0B" : "#fff",
+                        border: "none",
+                        padding: "12px 24px",
+                        fontSize: 11,
+                        fontWeight: 800,
+                        letterSpacing: "0.1em",
+                        textTransform: "uppercase" as const,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {trackedApp.status === "applied" ? "✓ Applied" : "Mark as Applied →"}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Fit Summary & Skill Gaps */}
+                <div style={{ marginBottom: 40 }}>
+                  <p style={kicker}>Fit Assessment</p>
+                  <p style={{ fontSize: 15, color: "#ddd", lineHeight: 1.7, marginBottom: 24 }}>{fit.summary}</p>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24 }}>
+                    <div style={{ border, padding: 24 }}>
+                      <p style={{ ...kicker, color: "#22c55e" }}>Matching Skills ({fit.matching_skills.length})</p>
+                      <div style={{ display: "flex", flexWrap: "wrap" as const, gap: 8 }}>
+                        {fit.matching_skills.map((s) => (
+                          <span key={s} style={{ border: "1px solid #1e4620", padding: "5px 10px", ...mono, color: "#86efac" }}>
+                            {s}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div style={{ border, padding: 24 }}>
+                      <p style={{ ...kicker, color: "#f59e0b" }}>Missing Skills / Gaps ({fit.missing_skills.length})</p>
+                      <div style={{ display: "flex", flexWrap: "wrap" as const, gap: 8 }}>
+                        {fit.missing_skills.map((s) => (
+                          <span key={s} style={{ border: "1px solid #5c3a00", padding: "5px 10px", ...mono, color: "#fcd34d" }}>
+                            {s}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Tailoring Tips & Interview Brief */}
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24, marginBottom: 40 }}>
+                  <div style={{ border, padding: 24 }}>
+                    <p style={kicker}>Typical Interview Rounds</p>
+                    <ol style={{ paddingLeft: 18, color: "#ccc", fontSize: 14, lineHeight: 1.8 }}>
+                      {brief.interview_rounds.map((r, i) => (
+                        <li key={i}>{r}</li>
+                      ))}
+                    </ol>
+                  </div>
+                  <div style={{ border, padding: 24 }}>
+                    <p style={kicker}>Resume Tailoring Tips</p>
+                    <ul style={{ paddingLeft: 18, color: "#ccc", fontSize: 14, lineHeight: 1.8 }}>
+                      {fit.tailoring_tips.map((t, i) => (
+                        <li key={i}>{t}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 24, marginBottom: 40 }}>
+                  <div style={{ border, padding: 24 }}>
+                    <p style={kicker}>Likely Interview Questions</p>
+                    <ul style={{ paddingLeft: 18, color: "#ddd", fontSize: 14, lineHeight: 1.8 }}>
+                      {brief.likely_questions.map((q, i) => (
+                        <li key={i} style={{ marginBottom: 8 }}>{q}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <div style={{ border, padding: 24 }}>
+                    <p style={kicker}>Prioritized Prep Plan</p>
+                    <ol style={{ paddingLeft: 18, color: "#ddd", fontSize: 14, lineHeight: 1.8 }}>
+                      {brief.prep_plan.map((p, i) => (
+                        <li key={i} style={{ marginBottom: 8 }}>{p}</li>
+                      ))}
+                    </ol>
+                  </div>
+                </div>
+
+                {brief.sources.length > 0 && (
+                  <div style={{ marginBottom: 40, borderTop: border, paddingTop: 24 }}>
+                    <p style={kicker}>Web Grounding Sources</p>
+                    <div style={{ display: "flex", flexWrap: "wrap" as const, gap: 12 }}>
+                      {brief.sources.map((src, idx) => (
+                        <a
+                          key={idx}
+                          href={src.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ ...mono, color: "#93c5fd", border: "1px solid #1e293b", padding: "6px 12px", textDecoration: "none" }}
+                        >
+                          {src.title} &nearr;
+                        </a>
+                      ))}
+                    </div>
+                  </div>
                 )}
 
-                <details style={{ marginTop: 48, borderTop: border, paddingTop: 24 }}>
-                  <summary style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" as const, color: "#888", cursor: "pointer", marginBottom: 16 }}>
-                    View Raw Agent Response
-                  </summary>
-                  <pre style={{ background: "#0f0f0f", border, padding: 24, fontSize: 11, fontFamily: "JetBrains Mono, monospace", color: "#888", overflowX: "auto" as const, lineHeight: 1.8 }}>
-                    {JSON.stringify(agentResult, null, 2)}
-                  </pre>
-                </details>
-              </>
+                {/* Prep Coach Q&A Chat */}
+                <div style={{ border, padding: 28, background: "#0e0e0e" }}>
+                  <p style={kicker}>Prep Coach Q&amp;A (Grounded in Your Resume + Role Brief)</p>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" as const, marginBottom: 20 }}>
+                    {[
+                      "Ask me 3 tough interview questions for this role",
+                      "How should I explain my missing skills?",
+                      "Give me a 30-second pitch tailored to this role",
+                    ].map((promptChip) => (
+                      <button
+                        key={promptChip}
+                        type="button"
+                        disabled={chatLoading}
+                        onClick={() => askPrepCoach(promptChip)}
+                        style={{
+                          background: "transparent",
+                          color: "#aaa",
+                          border: "1px solid #2a2a2a",
+                          padding: "6px 12px",
+                          fontSize: 11,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {promptChip}
+                      </button>
+                    ))}
+                  </div>
+
+                  {chatHistory.length > 0 && (
+                    <div style={{ marginBottom: 20, maxHeight: 340, overflowY: "auto" as const, display: "flex", flexDirection: "column" as const, gap: 12 }}>
+                      {chatHistory.map((turn, idx) => (
+                        <div
+                          key={idx}
+                          style={{
+                            padding: "14px 18px",
+                            border,
+                            background: turn.role === "user" ? "#141428" : "#111",
+                          }}
+                        >
+                          <p style={{ ...kicker, marginBottom: 6, color: turn.role === "user" ? "#93c5fd" : "#22c55e" }}>
+                            {turn.role === "user" ? "You" : "CPIS Prep Coach"}
+                          </p>
+                          <p style={{ fontSize: 14, color: "#e5e5e5", lineHeight: 1.7, whiteSpace: "pre-wrap" as const }}>
+                            {turn.content}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {chatError && (
+                    <p style={{ ...mono, color: "#ef4444", marginBottom: 12 }}>Error: {chatError}</p>
+                  )}
+
+                  <div style={{ display: "flex", gap: 0 }}>
+                    <input
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && askPrepCoach()}
+                      placeholder="Ask anything about preparing for this company & role..."
+                      style={{ ...fieldStyle, flex: 1, borderRight: "none" }}
+                    />
+                    <button
+                      type="button"
+                      disabled={chatLoading}
+                      onClick={() => askPrepCoach()}
+                      style={{
+                        background: "#2200FF",
+                        color: "#fff",
+                        border: "none",
+                        cursor: "pointer",
+                        padding: "0 24px",
+                        fontSize: 12,
+                        fontWeight: 700,
+                        letterSpacing: "0.1em",
+                        textTransform: "uppercase" as const,
+                      }}
+                    >
+                      {chatLoading ? "..." : "Ask"}
+                    </button>
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         )}
