@@ -36,7 +36,7 @@ const S = {
     letterSpacing: "-0.02em",
     marginBottom: 32,
   },
-  heroBody: { fontSize: 16, color: "#888", lineHeight: 1.6, maxWidth: 420, marginBottom: 48 },
+  heroBody: { fontSize: 16, color: "#888", lineHeight: 1.6, maxWidth: 440, marginBottom: 48 },
   blueTag: {
     fontSize: "clamp(3rem, 7vw, 8rem)",
     fontWeight: 900,
@@ -45,8 +45,6 @@ const S = {
   },
   howSection: { padding: "100px 48px", borderBottom: "1px solid #1a1a1a" },
   howGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 80, marginTop: 64 },
-  howLeft: {},
-  howRight: {},
   howStep: { borderTop: "1px solid #1a1a1a", padding: "28px 0" },
   stepNum: { fontSize: 11, fontWeight: 600, color: "#888", letterSpacing: "0.1em", marginBottom: 12 },
   stepTitle: { fontSize: 20, fontWeight: 800, marginBottom: 10, letterSpacing: "-0.01em" },
@@ -90,14 +88,14 @@ export function LandingPage() {
       {/* ---- HERO ---- */}
       <section style={S.hero}>
         <div style={S.heroLeft}>
-          <p style={S.kicker}>Autonomous Resume Intelligence System</p>
+          <p style={S.kicker}>Personal Job-Application Copilot</p>
           <h1 style={S.h1}>
             Upload.<br />
-            Parse.<br />
-            Match.
+            Research.<br />
+            Apply.
           </h1>
           <p style={S.heroBody}>
-            Drop a PDF resume. CPIS validates, chunks, and semantically indexes it into ChromaDB, then runs a self-correcting LangGraph agent to extract structured candidate data and rank matching roles.
+            Upload your PDF resume once. CPIS indexes it in ChromaDB, checks your fit against any target role, searches the web for salary, interview difficulty, and prep questions, and tracks Researching vs. Applied roles in SQLite and Google Sheets.
           </p>
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
             <Link to="/upload" style={btnPrimary}
@@ -105,11 +103,11 @@ export function LandingPage() {
               onMouseLeave={e => { e.currentTarget.style.background = "#fff"; e.currentTarget.style.color = "#0B0B0B"; }}>
               Upload Resume &rarr;
             </Link>
-            <a href="#how" style={btnOutline}
+            <Link to="/applications" style={btnOutline}
               onMouseEnter={e => { e.currentTarget.style.borderColor = "#fff"; }}
               onMouseLeave={e => { e.currentTarget.style.borderColor = "#333"; }}>
-              How It Works
-            </a>
+              Open Tracker
+            </Link>
           </div>
         </div>
         <div style={S.heroRight}>
@@ -123,24 +121,29 @@ export function LandingPage() {
         <div style={S.howGrid}>
           <div>
             <h2 style={{ fontSize: "clamp(2.5rem,4vw,4.5rem)", fontWeight: 900, lineHeight: 1.05, letterSpacing: "-0.02em" }}>
-              Three phases.<br />One autonomous pipeline.
+              Four stages.<br />One career copilot.
             </h2>
           </div>
           <div>
             <div style={S.howStep}>
-              <p style={S.stepNum}>01 — Phase 1</p>
-              <p style={S.stepTitle}>Deterministic Ingestion</p>
-              <p style={S.stepDesc}>PDF validation via magic bytes header check. SHA-256 fingerprinting for deduplication. Text sanitization and structuring via StandardDocumentParser.</p>
+              <p style={S.stepNum}>01 — Ingestion</p>
+              <p style={S.stepTitle}>Deterministic Validation &amp; Parsing</p>
+              <p style={S.stepDesc}>PDF magic-byte verification, SHA-256 deduplication, and regex text sanitization via StandardDocumentParser.</p>
             </div>
             <div style={S.howStep}>
-              <p style={S.stepNum}>02 — Phase 2</p>
-              <p style={S.stepTitle}>Vector Indexing</p>
-              <p style={S.stepDesc}>500-character chunks with 50-character overlapping windows. Semantic embeddings persisted in local ChromaDB. Sub-50ms similarity retrieval.</p>
+              <p style={S.stepNum}>02 — RAG Index</p>
+              <p style={S.stepTitle}>ChromaDB Vector Storage</p>
+              <p style={S.stepDesc}>500-character overlapping chunks embedded with local all-MiniLM-L6-v2 and persisted in ChromaDB for fast semantic lookup.</p>
             </div>
             <div style={S.howStep}>
-              <p style={S.stepNum}>03 — Phase 3</p>
-              <p style={S.stepTitle}>Agentic Extraction & Matching</p>
-              <p style={S.stepDesc}>LangGraph state machine: classify → extract → validate (with self-correction) → match. Bounded to 3 revision cycles. Returns structured ResumeSchema + ranked JobMatchResults.</p>
+              <p style={S.stepNum}>03 — Extraction</p>
+              <p style={S.stepTitle}>Self-Correcting LangGraph Parser</p>
+              <p style={S.stepDesc}>Classifies the PDF and extracts a validated ResumeSchema with up to 3 bounded self-correction cycles.</p>
+            </div>
+            <div style={S.howStep}>
+              <p style={S.stepNum}>04 — Role Research &amp; Tracker</p>
+              <p style={S.stepTitle}>Web-Grounded Prep + Sheets Sync</p>
+              <p style={S.stepDesc}>Scores role fit &amp; skill gaps, searches the web for salary and interview difficulty, coaches you via RAG Q&amp;A, and logs Researching vs. Applied roles to SQLite &amp; Google Sheets.</p>
             </div>
           </div>
         </div>
@@ -151,7 +154,7 @@ export function LandingPage() {
         <div style={S.ctaLeft}>
           <p style={S.kicker}>Ready to run</p>
           <h2 style={{ fontSize: "clamp(2.5rem,4vw,4.5rem)", fontWeight: 900, lineHeight: 1.05, letterSpacing: "-0.02em", marginTop: 24, marginBottom: 48 }}>
-            Test the full pipeline<br />with your own resume.
+            Research your next role<br />before you hit apply.
           </h2>
           <Link to="/upload" style={btnPrimary}
             onMouseEnter={e => { e.currentTarget.style.background = "#2200FF"; e.currentTarget.style.color = "#fff"; }}
@@ -161,24 +164,24 @@ export function LandingPage() {
         </div>
         <div style={S.ctaRight}>
           <div style={{ borderTop: "1px solid #1a1a1a", paddingTop: 28, marginBottom: 28 }}>
-            <p style={{ fontSize: 11, color: "#555", letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>Backend stack</p>
-            <p style={{ fontSize: 16, fontWeight: 700 }}>FastAPI + LangGraph + ChromaDB</p>
+            <p style={{ fontSize: 11, color: "#555", letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>Stack</p>
+            <p style={{ fontSize: 16, fontWeight: 700 }}>FastAPI + LangGraph + ChromaDB + SQLite</p>
           </div>
           <div style={{ borderTop: "1px solid #1a1a1a", paddingTop: 28, marginBottom: 28 }}>
-            <p style={{ fontSize: 11, color: "#555", letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>Test coverage</p>
-            <p style={{ fontSize: 16, fontWeight: 700 }}>28 / 28 Tests Passing</p>
+            <p style={{ fontSize: 11, color: "#555", letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>Automated Suite</p>
+            <p style={{ fontSize: 16, fontWeight: 700 }}>44 / 44 Tests Passing</p>
           </div>
           <div style={{ borderTop: "1px solid #1a1a1a", paddingTop: 28 }}>
-            <p style={{ fontSize: 11, color: "#555", letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>Self-correction limit</p>
-            <p style={{ fontSize: 16, fontWeight: 700 }}>3 Revision Cycles Max</p>
+            <p style={{ fontSize: 11, color: "#555", letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>Web Grounding &amp; Sync</p>
+            <p style={{ fontSize: 16, fontWeight: 700 }}>Google Search + Google Sheets</p>
           </div>
         </div>
       </section>
 
       {/* ---- FOOTER ---- */}
       <footer style={S.footer}>
-        <span style={S.footerText}>CPIS &mdash; Career Path Intelligence System</span>
-        <span style={S.footerText}>Phases 1&ndash;3 Production Ready</span>
+        <span style={S.footerText}>CPIS &mdash; Career Pipeline Intelligence System</span>
+        <span style={S.footerText}>Personal Career Copilot</span>
         <a href="https://github.com/valor0506/CPIS" target="_blank" rel="noreferrer" style={{ ...S.footerText, color: "#555", textDecoration: "none" }}>GitHub &rarr;</a>
       </footer>
     </div>

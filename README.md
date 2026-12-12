@@ -1,87 +1,60 @@
 # Career Pipeline Intelligence System (CPIS)
 
-CPIS is a stateful, multi-agent AI system designed to automate the ingestion, parsing, verification, semantic indexing, and processing of career documents (such as resumes, portfolios, and job postings).
+CPIS is a personal, AI-powered job-application copilot built with **FastAPI**, **LangGraph**, **ChromaDB**, **SQLite**, **Google Gemini (with Google Search Grounding)**, and **React + TypeScript**.
 
-Built on top of **FastAPI** and **LangGraph**, it enforces high engineering standards (Single Responsibility Principle, Dependency Injection, Pydantic type safety) and optimizes document ingestion for Retrieval-Augmented Generation (RAG).
-
----
-
-## Tech Stack
-*   **Backend Framework**: FastAPI & Uvicorn
-*   **State Machine/Agentic Layer**: LangGraph
-*   **Validation & Serialization**: Pydantic v2
-*   **Database & Vector Store**: ChromaDB
-*   **Embeddings Engine**: Sentence-Transformers (`all-MiniLM-L6-v2` local) & Google Gemini (`text-embedding-004` API)
-*   **PDF Extraction**: PyPDF
-*   **Testing**: Pytest
+Upload your PDF resume once, analyze your fit against any target company & role, get web-grounded salary/interview/difficulty research and follow-up prep coaching, and track every role as **Researching** or **Applied**—with optional automated **Google Sheets** sync.
 
 ---
 
-## Key Features
+## Architecture Overview
 
-### Phase 1: Ingestion & Validation
-*   **Header Byte Validation**: Checks files for the `%PDF` signature to ensure only valid binaries are processed.
-*   **SHA-256 Deduplication**: Calculates file fingerprints to prevent duplicate processing.
-*   **Text Normalization**: Standardizes whitespace, removes control characters, and optimizes token density.
-
-### Phase 2: RAG & Storage Layer
-*   **Overlapping Chunker**: Splits text recursive-character wise to keep sentence context.
-*   **ChromaDB Vector Store**: Persists document vectors and filters out old versions automatically.
-*   **Hybrid Embeddings**: Runs completely offline using local embeddings, or hooks into Google Gemini embeddings API dynamically.
-
----
-
-## Directory Structure
-```
-agentic-ai/
-├── src/
-│   ├── core/
-│   │   ├── config/          # Pydantic v2 Configuration
-│   │   ├── exceptions/      # Custom exception classes
-│   │   └── logger/          # Application logging config
-│   ├── ingestion/
-│   │   ├── loaders/         # Document load handlers (PDF)
-│   │   ├── parsers/         # Normalization & Chunker
-│   │   └── validators/      # Byte & constraint validation
-│   ├── models/
-│   │   └── schemas/         # Immutable Pydantic models (DTOs)
-│   ├── storage/
-│   │   └── vector_store.py  # ChromaDB & Embeddings integration
-│   └── tests/               # Pytest unit & integration suite
-```
+1. **Phase 1 — Deterministic Document Ingestion (`src/ingestion/`)**
+   - `%PDF` magic-byte header validation, size limits, and filename sanitization ([file_validator.py](src/ingestion/validators/file_validator.py)).
+   - `pypdf` extraction + SHA-256 fingerprinting ([pdf_loader.py](src/ingestion/loaders/pdf_loader.py)).
+   - Regex text sanitization ([document_parser.py](src/ingestion/parsers/document_parser.py)).
+2. **Phase 2 — RAG Chunking & Vector Store (`src/storage/vector_store.py`)**
+   - Overlapping character chunking (500 chars / 100 overlap) ([chunker.py](src/ingestion/parsers/chunker.py)).
+   - ChromaDB cosine similarity store with SHA-256 idempotency (`delete_document` before insert).
+   - Defaults to local `all-MiniLM-L6-v2` (384-dim) so adding `GEMINI_API_KEY` for LLM calls never causes vector dimension mismatches.
+3. **Phase 3 — Self-Correcting Resume Extraction (`src/agents/graph.py`)**
+   - LangGraph cyclic workflow: `classify_document` → `extract_resume` → `validate_data` (retries up to `MAX_REVISION_COUNT=3` when required fields fail validation).
+4. **Stage 2 — Role Fit, Web-Grounded Interview Research & Application Tracker**
+   - **Role Research Graph (`src/agents/research_graph.py`)**: Compares ChromaDB resume chunks + `ResumeSchema` against a target JD, then uses Gemini + **Google Search Grounding** (`types.GoogleSearch()`) to gather compensation estimates, interview difficulty, typical rounds, likely questions, and a prioritized prep plan with cited web sources.
+   - **Prep Coach Q&A**: Grounded conversational Q&A scoped to your resume chunks and the company brief.
+   - **Application Tracker (`src/storage/application_store.py`, `src/integrations/sheets_sync.py`)**: Persists resumes and tracked roles (`researching`, `applied`, `interviewing`, `offer`, `rejected`) in SQLite (`data/cpis.db`), with idempotent upsert sync to Google Sheets when configured.
 
 ---
 
-## Getting Started
+## Quick Start (Local Development)
 
-### Installation
-1. Navigate to the project directory:
-   ```bash
-   cd agentic-ai
-   ```
-2. Create and activate a virtual environment:
-   ```bash
-   python -m venv venv
-   # On Windows (PowerShell):
-   .\venv\Scripts\Activate.ps1
-   # On Unix/macOS:
-   source venv/bin/activate
-   ```
-3. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-### Configuration
-Create a `.env` file in the root directory:
-```env
-GEMINI_API_KEY=your_gemini_api_key_here
-FILE_UPLOAD_MAX_SIZE_MB=10
-VECTOR_DB_PATH=data/chroma
-```
-
-### Running Tests
-Execute the unit and integration tests:
+### 1. Backend
 ```bash
-python -m pytest src/tests/
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+cp .env.example .env        # Add your GEMINI_API_KEY
+uvicorn src.api.server:app --port 8000 --reload
+```
+
+### 2. Frontend
+```bash
+cd frontend
+npm ci
+cp .env.example .env
+npm run dev
+```
+
+### 3. Tests & Checks
+```bash
+python -m pytest src/tests/ -v
+npm --prefix frontend run lint
+npm --prefix frontend run build
+```
+
+---
+
+## Deployment (Single Docker Container)
+CPIS ships with a multi-stage `Dockerfile` and `docker-compose.yml` that builds the React frontend, serves it alongside the FastAPI backend on port `8000`, and mounts `./data` for SQLite + ChromaDB persistence:
+```bash
+docker compose up --build -d
 ```
