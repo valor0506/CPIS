@@ -30,6 +30,7 @@ def client():
 def temp_vector_env(monkeypatch):
     temp_dir = tempfile.mkdtemp()
     monkeypatch.setenv("VECTOR_DB_PATH", str(Path(temp_dir) / "chroma"))
+    monkeypatch.setenv("APP_DB_PATH", str(Path(temp_dir) / "cpis.db"))
     monkeypatch.setenv("GEMINI_API_KEY", "")
     reset_settings()
     yield temp_dir
@@ -42,7 +43,7 @@ def test_health_endpoint(client):
     assert res.status_code == 200
     body = res.json()
     assert body["status"] == "healthy"
-    assert len(body["phases_active"]) == 3
+    assert len(body["phases_active"]) >= 3
 
 
 def test_upload_resume_rejects_non_pdf(client):
@@ -126,7 +127,7 @@ def test_upload_and_document_fetch_and_vector_preview(client, temp_vector_env):
     assert isinstance(vec_body["matches"][0]["score"], float)
 
 
-def test_run_agent_endpoint(client):
+def test_run_agent_endpoint(client, temp_vector_env):
     fake_resume = ResumeSchema(
         personal_info=PersonalInfo(name="Jane Doe", email="jane@example.com"),
         skills=["Python", "LangGraph"],
@@ -168,3 +169,93 @@ def test_run_agent_endpoint_handles_agent_exception(client):
         )
         assert res.status_code == 502
         assert "GEMINI_API_KEY missing" in res.json()["detail"]
+
+
+def test_stage2_analyze_track_update_chat_and_delete(client, temp_vector_env):
+    from src.models.schemas.schemas import CompanyResearchBrief, ResearchSource, RoleFitAnalysis
+    from src.storage.application_store import SQLiteApplicationStore
+
+    app_store = SQLiteApplicationStore(db_path=str(Path(temp_vector_env) / "cpis.db"))
+    app_store.save_resume(
+        sha256="resume_sha_1",
+        filename="jane.pdf",
+        content_text="Jane Doe built FastAPI microservices and Python RAG agents.",
+    )
+
+    fake_fit = RoleFitAnalysis(
+        fit_score=0.89,
+        matching_skills=["Python", "FastAPI"],
+        missing_skills=["Kubernetes"],
+        tailoring_tips=["Highlight FastAPI throughput."],
+        summary="Strong match.",
+    )
+    fake_brief = CompanyResearchBrief(
+        company="Stripe",
+        role_title="Backend Engineer",
+        salary_estimate="$180k - $220k",
+        interview_difficulty="Hard",
+        interview_rounds=["Phone Screen", "System Design"],
+        likely_questions=["Design a rate limiter."],
+        prep_plan=["Practice distributed systems."],
+        sources=[ResearchSource(title="Levels.fyi", url="https://levels.fyi")],
+    )
+
+    with patch("src.api.server.run_role_research_pipeline") as mock_research:
+        mock_research.return_value = {
+            "fit_analysis": fake_fit,
+            "research_brief": fake_brief,
+        }
+        analyze_res = client.post(
+            "/api/applications/analyze",
+            json={
+                "resume_sha256": "resume_sha_1",
+                "company": "Stripe",
+                "role_title": "Backend Engineer",
+                "job_description": "Python FastAPI Kubernetes payments APIs.",
+                "job_url": "https://stripe.com/jobs/1",
+                "status": "researching",
+            },
+        )
+        assert analyze_res.status_code == 200
+        created = analyze_res.json()["application"]
+        app_id = created["id"]
+        assert created["status"] == "researching"
+        assert created["fit_analysis"]["fit_score"] == 0.89
+        assert created["research_brief"]["salary_estimate"] == "$180k - $220k"
+
+    # List applications
+    list_res = client.get("/api/applications")
+    assert list_res.status_code == 200
+    assert list_res.json()["count"] == 1
+
+    # Update status to applied + mock Sheets sync
+    with patch("src.api.server.get_tracker_sync") as mock_sync_factory:
+        mock_sync = MagicMock()
+        mock_sync.sync_application.return_value = {"synced": True, "action": "appended"}
+        mock_sync_factory.return_value = mock_sync
+
+        patch_res = client.patch(
+            f"/api/applications/{app_id}",
+            json={"status": "applied", "notes": "Submitted online"},
+        )
+        assert patch_res.status_code == 200
+        patch_body = patch_res.json()
+        assert patch_body["application"]["status"] == "applied"
+        assert patch_body["application"]["applied_at"] is not None
+        assert patch_body["application"]["sheets_synced"] is True
+        assert patch_body["sheets_sync"]["synced"] is True
+
+    # Prep chat
+    with patch("src.api.server.answer_prep_question", return_value="Focus on idempotency and retries."):
+        chat_res = client.post(
+            f"/api/applications/{app_id}/chat",
+            json={"question": "What should I focus on?", "history": []},
+        )
+        assert chat_res.status_code == 200
+        assert "idempotency" in chat_res.json()["answer"]
+
+    # Delete application
+    del_res = client.delete(f"/api/applications/{app_id}")
+    assert del_res.status_code == 200
+    assert client.get(f"/api/applications/{app_id}").status_code == 404
+

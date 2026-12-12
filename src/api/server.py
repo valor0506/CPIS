@@ -1,8 +1,8 @@
-"""FastAPI Backend Bridge for CPIS Phases 1-3.
+"""FastAPI Backend Bridge for CPIS Phases 1-3 and Stage 2 Copilot.
 
-Provides REST endpoints to upload resumes (Phase 1),
-query vector embeddings & chunks (Phase 2),
-and execute the LangGraph self-correcting agent pipeline (Phase 3).
+Provides REST endpoints to upload resumes (Phase 1), query vector embeddings
+& chunks (Phase 2), execute the LangGraph agent pipeline (Phase 3), and run
+web-grounded role research, prep chat, and application tracking (Stage 2).
 """
 
 import shutil
@@ -10,11 +10,13 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from src.agents.graph import run_agentic_pipeline
+from src.agents.research_graph import run_role_research_pipeline
+from src.agents.research_nodes import answer_prep_question
 from src.core.config.config import get_settings
 from src.core.exceptions.exceptions import (
     AgentException,
@@ -23,6 +25,9 @@ from src.core.exceptions.exceptions import (
 )
 from src.core.logger.logger import setup_logger
 from src.ingestion.pipeline import IngestionPipeline
+from src.integrations.sheets_sync import get_tracker_sync
+from src.models.schemas.schemas import ApplicationStatus, ResumeSchema
+from src.storage.application_store import SQLiteApplicationStore
 from src.storage.vector_store import ChromaVectorStore
 
 logger = setup_logger("api_server")
@@ -31,8 +36,8 @@ DEFAULT_COLLECTION_NAME = "cpis_documents"
 
 app = FastAPI(
     title="CPIS Career Path Intelligence API",
-    description="Interactive backend bridge for CPIS Phases 1, 2, and 3",
-    version="1.0.0",
+    description="Interactive backend bridge for CPIS ingestion, RAG, research, and application tracking",
+    version="2.0.0",
 )
 
 _settings = get_settings()
@@ -57,23 +62,62 @@ class AgentRunRequest(BaseModel):
     document_id: str = Field(..., min_length=1, description="SHA-256 fingerprint reference")
 
 
+class AnalyzeApplicationRequest(BaseModel):
+    resume_sha256: str = Field(..., min_length=1, description="SHA-256 of the candidate's resume")
+    company: str = Field(..., min_length=1, description="Target company name")
+    role_title: str = Field(..., min_length=1, description="Target role title")
+    job_description: str = Field(..., min_length=1, description="Job description or requirements text")
+    job_url: Optional[str] = Field(default=None, description="Optional job posting URL")
+    status: ApplicationStatus = Field(default="researching", description="Initial tracking status")
+    resume_text: Optional[str] = Field(default=None, description="Optional fallback resume text")
+    notes: str = Field(default="", description="Optional candidate notes")
+
+
+class UpdateApplicationRequest(BaseModel):
+    status: Optional[ApplicationStatus] = Field(default=None, description="Updated pipeline status")
+    notes: Optional[str] = Field(default=None, description="Updated personal notes")
+    sync_to_sheets: Optional[bool] = Field(
+        default=None,
+        description="Whether to sync the updated record to Google Sheets",
+    )
+
+
+class ChatTurn(BaseModel):
+    role: str = Field(..., description="'user' or 'assistant'")
+    content: str = Field(..., description="Message content")
+
+
+class PrepChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, description="Candidate's interview prep question")
+    history: List[ChatTurn] = Field(default_factory=list, description="Recent chat turns")
+
+
+def _get_app_store() -> SQLiteApplicationStore:
+    return SQLiteApplicationStore()
+
+
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
     """Health check endpoint providing status and system readiness."""
+    settings = get_settings()
     return {
         "status": "healthy",
         "service": "CPIS Agentic Intelligence Engine",
+        "sheets_configured": bool(
+            settings.GOOGLE_SHEETS_SPREADSHEET_ID and settings.GOOGLE_APPLICATION_CREDENTIALS
+        ),
         "phases_active": [
             "Phase 1: Deterministic Document Ingestion",
             "Phase 2: Semantic Chunking & Vector Store (ChromaDB)",
             "Phase 3: LangGraph Agentic Pipeline with Self-Correction",
+            "Stage 2: Web-Grounded Role Research & Application Tracker",
         ],
     }
 
 
 @app.post("/api/upload-resume")
 async def upload_resume(file: UploadFile = File(...)) -> Dict[str, Any]:
-    """Ingest a PDF resume through Phase 1 and Phase 2 pipelines."""
+    """Ingest a PDF resume through Phase 1 and Phase 2 pipelines and persist metadata."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing uploaded filename.")
 
@@ -91,6 +135,15 @@ async def upload_resume(file: UploadFile = File(...)) -> Dict[str, Any]:
         pipeline = IngestionPipeline()
         cleaned_doc, chunks = pipeline.ingest_file_with_details(temp_path)
         sha256 = cleaned_doc.metadata.sha256
+
+        _get_app_store().save_resume(
+            sha256=sha256,
+            filename=safe_filename,
+            content_text=cleaned_doc.content,
+            file_size_bytes=cleaned_doc.metadata.file_size_bytes,
+            page_count=cleaned_doc.metadata.page_count,
+            total_chunks=len(chunks),
+        )
 
         return {
             "status": "success",
@@ -130,28 +183,43 @@ async def upload_resume(file: UploadFile = File(...)) -> Dict[str, Any]:
 
 @app.get("/api/documents/{sha256}")
 def get_document(sha256: str) -> Dict[str, Any]:
-    """Retrieve stored document chunks and reconstructed text for an ingested SHA-256."""
+    """Retrieve stored document metadata, chunks, and cached extraction for a SHA-256."""
     try:
+        stored_resume = _get_app_store().get_resume(sha256)
         store = ChromaVectorStore(collection_name=DEFAULT_COLLECTION_NAME)
         chunks = store.get_document_chunks(sha256)
-        if not chunks:
+
+        if not stored_resume and not chunks:
             raise HTTPException(status_code=404, detail="Document not found.")
 
-        source_path = str(chunks[0].metadata.get("source_path", ""))
-        filename = Path(source_path).name if source_path else f"{sha256[:12]}.pdf"
-        reconstructed_text = "\n\n".join(c.text for c in chunks)
+        if stored_resume:
+            content_text = stored_resume["content_text"]
+            filename = stored_resume["filename"]
+            file_size_bytes = stored_resume["file_size_bytes"]
+            page_count = stored_resume["page_count"]
+            total_chunks = stored_resume["total_chunks"] or len(chunks)
+            extracted_data = stored_resume["extracted_data"]
+        else:
+            source_path = str(chunks[0].metadata.get("source_path", ""))
+            filename = Path(source_path).name if source_path else f"{sha256[:12]}.pdf"
+            content_text = "\n\n".join(c.text for c in chunks)
+            file_size_bytes = None
+            page_count = None
+            total_chunks = len(chunks)
+            extracted_data = None
 
         return {
             "status": "success",
             "filename": filename,
             "sha256": sha256,
             "collection": DEFAULT_COLLECTION_NAME,
-            "file_size_bytes": None,
-            "page_count": None,
-            "content_length": len(reconstructed_text),
-            "content_text": reconstructed_text,
-            "content_preview": reconstructed_text[:1200],
-            "total_chunks": len(chunks),
+            "file_size_bytes": file_size_bytes,
+            "page_count": page_count,
+            "content_length": len(content_text),
+            "content_text": content_text,
+            "content_preview": content_text[:1200],
+            "total_chunks": total_chunks,
+            "extracted_data": extracted_data,
             "chunks": [
                 {
                     "id": chunk.id,
@@ -165,7 +233,7 @@ def get_document(sha256: str) -> Dict[str, Any]:
         raise
     except IngestionException as e:
         logger.error(f"Failed to retrieve document '{sha256}': {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=e.message)
 
 
 @app.post("/api/vector-preview")
@@ -187,7 +255,7 @@ def vector_search(payload: VectorQueryRequest) -> Dict[str, Any]:
         }
     except IngestionException as e:
         logger.error(f"Vector search failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=e.message)
     except Exception as e:
         logger.error(f"Unexpected vector search failure: {e}")
         raise HTTPException(status_code=500, detail="Internal error during vector search.")
@@ -202,9 +270,11 @@ def run_agent(payload: AgentRunRequest) -> Dict[str, Any]:
             document_id=payload.document_id,
         )
 
+        extracted_data_obj = final_state.get("extracted_data")
         extracted_data_dump = None
-        if final_state.get("extracted_data"):
-            extracted_data_dump = final_state["extracted_data"].model_dump()
+        if extracted_data_obj:
+            extracted_data_dump = extracted_data_obj.model_dump()
+            _get_app_store().update_resume_extraction(payload.document_id, extracted_data_obj)
 
         matched_jobs_dump: List[Dict[str, Any]] = []
         for job in final_state.get("matched_jobs", []):
@@ -224,7 +294,172 @@ def run_agent(payload: AgentRunRequest) -> Dict[str, Any]:
         }
     except AgentException as e:
         logger.error(f"Agent execution failed: {e}")
-        raise HTTPException(status_code=502, detail=str(e))
+        raise HTTPException(status_code=502, detail=e.message)
     except Exception as e:
         logger.error(f"Unexpected agent execution failure: {e}")
         raise HTTPException(status_code=500, detail="Internal error during agent execution.")
+
+
+@app.post("/api/applications/analyze")
+def analyze_and_track_application(payload: AnalyzeApplicationRequest) -> Dict[str, Any]:
+    """Run Stage 2 fit + web-grounded research for a target role and persist to tracker."""
+    store = _get_app_store()
+    resume_record = store.get_resume(payload.resume_sha256)
+
+    resume_text = payload.resume_text or (resume_record["content_text"] if resume_record else "")
+    if not resume_text:
+        chunks = ChromaVectorStore(collection_name=DEFAULT_COLLECTION_NAME).get_document_chunks(
+            payload.resume_sha256
+        )
+        resume_text = "\n\n".join(c.text for c in chunks)
+
+    if not resume_text:
+        raise HTTPException(
+            status_code=404,
+            detail="Resume text not found. Upload the resume before running role research.",
+        )
+
+    extracted_resume: Optional[ResumeSchema] = None
+    if resume_record and resume_record.get("extracted_data"):
+        extracted_resume = ResumeSchema.model_validate(resume_record["extracted_data"])
+
+    try:
+        state = run_role_research_pipeline(
+            resume_sha256=payload.resume_sha256,
+            resume_text=resume_text,
+            company=payload.company,
+            role_title=payload.role_title,
+            job_description=payload.job_description,
+            extracted_resume=extracted_resume,
+        )
+
+        record = store.create_application(
+            resume_sha256=payload.resume_sha256,
+            company=payload.company,
+            role_title=payload.role_title,
+            job_url=payload.job_url,
+            job_description=payload.job_description,
+            status=payload.status,
+            fit_analysis=state.get("fit_analysis"),
+            research_brief=state.get("research_brief"),
+            notes=payload.notes,
+        )
+
+        sheets_result: Dict[str, Any] = {"synced": False, "reason": "Only synced when marked applied or requested."}
+        if record.status == "applied":
+            sheets_result = get_tracker_sync().sync_application(record)
+            if sheets_result.get("synced"):
+                record = store.update_application(record.id, sheets_synced=True) or record
+
+        return {
+            "status": "success",
+            "application": record.model_dump(),
+            "sheets_sync": sheets_result,
+        }
+    except AgentException as e:
+        logger.error(f"Role research failed: {e}")
+        raise HTTPException(status_code=502, detail=e.message)
+    except Exception as e:
+        logger.error(f"Unexpected error during application analysis: {e}")
+        raise HTTPException(status_code=500, detail="Internal error during role research.")
+
+
+@app.get("/api/applications")
+def list_applications(
+    status: Optional[ApplicationStatus] = Query(default=None),
+    resume_sha256: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    """List all tracked job applications."""
+    settings = get_settings()
+    records = _get_app_store().list_applications(status=status, resume_sha256=resume_sha256)
+    return {
+        "status": "success",
+        "count": len(records),
+        "sheets_configured": bool(
+            settings.GOOGLE_SHEETS_SPREADSHEET_ID and settings.GOOGLE_APPLICATION_CREDENTIALS
+        ),
+        "applications": [r.model_dump() for r in records],
+    }
+
+
+@app.get("/api/applications/{app_id}")
+def get_application(app_id: str) -> Dict[str, Any]:
+    """Get a single tracked job application."""
+    record = _get_app_store().get_application(app_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    return {
+        "status": "success",
+        "application": record.model_dump(),
+    }
+
+
+@app.patch("/api/applications/{app_id}")
+def update_application(app_id: str, payload: UpdateApplicationRequest) -> Dict[str, Any]:
+    """Update status/notes for a tracked application and optionally sync to Google Sheets."""
+    store = _get_app_store()
+    updated = store.update_application(
+        app_id=app_id,
+        status=payload.status,
+        notes=payload.notes,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    should_sync = (
+        payload.sync_to_sheets
+        if payload.sync_to_sheets is not None
+        else (updated.status == "applied" or updated.sheets_synced)
+    )
+
+    sheets_result: Dict[str, Any] = {"synced": False, "reason": "Sync skipped."}
+    if should_sync:
+        sheets_result = get_tracker_sync().sync_application(updated)
+        if sheets_result.get("synced"):
+            updated = store.update_application(app_id, sheets_synced=True) or updated
+
+    return {
+        "status": "success",
+        "application": updated.model_dump(),
+        "sheets_sync": sheets_result,
+    }
+
+
+@app.delete("/api/applications/{app_id}")
+def delete_application(app_id: str) -> Dict[str, Any]:
+    """Delete a tracked application."""
+    deleted = _get_app_store().delete_application(app_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Application not found.")
+    return {"status": "success", "deleted_id": app_id}
+
+
+@app.post("/api/applications/{app_id}/chat")
+def prep_chat(app_id: str, payload: PrepChatRequest) -> Dict[str, Any]:
+    """Answer follow-up interview prep questions for a tracked application."""
+    store = _get_app_store()
+    record = store.get_application(app_id)
+    if not record:
+        raise HTTPException(status_code=404, detail="Application not found.")
+
+    resume_record = store.get_resume(record.resume_sha256)
+    resume_text = resume_record["content_text"] if resume_record else ""
+
+    try:
+        answer = answer_prep_question(
+            application=record,
+            resume_text=resume_text,
+            question=payload.question,
+            history=[turn.model_dump() for turn in payload.history],
+        )
+        return {
+            "status": "success",
+            "application_id": app_id,
+            "answer": answer,
+        }
+    except AgentException as e:
+        logger.error(f"Prep chat failed: {e}")
+        raise HTTPException(status_code=502, detail=e.message)
+    except Exception as e:
+        logger.error(f"Unexpected prep chat failure: {e}")
+        raise HTTPException(status_code=500, detail="Internal error during prep chat.")
