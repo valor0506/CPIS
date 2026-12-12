@@ -28,6 +28,7 @@ class Settings(BaseModel):
 
     # Storage and Vector DB configuration
     VECTOR_DB_PATH: str = Field(default="data/chroma")
+    APP_DB_PATH: str = Field(default="data/cpis.db")
     JOBS_COLLECTION_NAME: str = Field(default="jobs")
 
     # Ingestion constraints
@@ -39,6 +40,7 @@ class Settings(BaseModel):
     GEMINI_MODEL: str = Field(default="gemini-2.5-flash")
     GEMINI_EMBEDDING_MODEL: str = Field(default="models/text-embedding-004")
     GOOGLE_SHEETS_SPREADSHEET_ID: Optional[str] = Field(default=None)
+    GOOGLE_SHEETS_TAB_NAME: str = Field(default="Applications")
     GOOGLE_APPLICATION_CREDENTIALS: Optional[str] = Field(default=None)
     ALLOWED_ORIGINS: str = Field(default="http://localhost:5173,http://127.0.0.1:5173")
 
@@ -64,6 +66,7 @@ def get_settings() -> Settings:
                 "LOG_LEVEL": os.getenv("LOG_LEVEL", "INFO"),
                 "LOG_FILE_PATH": os.getenv("LOG_FILE_PATH", "logs/cpis.log"),
                 "VECTOR_DB_PATH": os.getenv("VECTOR_DB_PATH", "data/chroma"),
+                "APP_DB_PATH": os.getenv("APP_DB_PATH", "data/cpis.db"),
                 "JOBS_COLLECTION_NAME": os.getenv("JOBS_COLLECTION_NAME", "jobs"),
                 "FILE_UPLOAD_MAX_SIZE_MB": int(os.getenv("FILE_UPLOAD_MAX_SIZE_MB", "10")),
                 "MAX_REVISION_COUNT": int(os.getenv("MAX_REVISION_COUNT", "3")),
@@ -71,6 +74,7 @@ def get_settings() -> Settings:
                 "GEMINI_MODEL": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
                 "GEMINI_EMBEDDING_MODEL": os.getenv("GEMINI_EMBEDDING_MODEL", "models/text-embedding-004"),
                 "GOOGLE_SHEETS_SPREADSHEET_ID": os.getenv("GOOGLE_SHEETS_SPREADSHEET_ID"),
+                "GOOGLE_SHEETS_TAB_NAME": os.getenv("GOOGLE_SHEETS_TAB_NAME", "Applications"),
                 "GOOGLE_APPLICATION_CREDENTIALS": os.getenv("GOOGLE_APPLICATION_CREDENTIALS"),
                 "ALLOWED_ORIGINS": os.getenv("ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"),
             }
