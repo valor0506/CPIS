@@ -169,7 +169,7 @@ export function LandingPage() {
           </div>
           <div style={{ borderTop: "1px solid #1a1a1a", paddingTop: 28, marginBottom: 28 }}>
             <p style={{ fontSize: 11, color: "#555", letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>Automated Suite</p>
-            <p style={{ fontSize: 16, fontWeight: 700 }}>44 / 44 Tests Passing</p>
+            <p style={{ fontSize: 16, fontWeight: 700 }}>45 / 45 Tests Passing</p>
           </div>
           <div style={{ borderTop: "1px solid #1a1a1a", paddingTop: 28 }}>
             <p style={{ fontSize: 11, color: "#555", letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 8 }}>Web Grounding &amp; Sync</p>

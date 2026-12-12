@@ -259,3 +259,8 @@ def test_stage2_analyze_track_update_chat_and_delete(client, temp_vector_env):
     assert del_res.status_code == 200
     assert client.get(f"/api/applications/{app_id}").status_code == 404
 
+
+def test_unknown_api_route_returns_404_not_spa(client):
+    res = client.get("/api/does-not-exist")
+    assert res.status_code == 404
+
