@@ -1,9 +1,14 @@
 import { useLocation, useParams, useNavigate, Link } from "react-router-dom";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import {
+  API_BASE_URL,
+  type AgentRunResponse,
+  type UploadResumeResponse,
+  type VectorMatchItem,
+  type VectorSearchResponse,
+} from "../lib/api";
 
-const API = "http://localhost:8000";
 type Tab = "phase1" | "phase2" | "phase3";
-type AnyRecord = Record<string, unknown>;
 
 const TAB_LABELS: Record<Tab, string> = {
   phase1: "01 — Document Data",
@@ -15,21 +20,67 @@ export function ResultsPage() {
   const { sha256 } = useParams();
   const { state } = useLocation();
   const nav = useNavigate();
+
+  const initialResult = (state as { result?: UploadResumeResponse } | null)?.result ?? null;
+  const [result, setResult] = useState<UploadResumeResponse | null>(initialResult);
+  const [loadingDoc, setLoadingDoc] = useState(!initialResult && Boolean(sha256));
+  const [docLoadError, setDocLoadError] = useState("");
+
   const [tab, setTab] = useState<Tab>("phase1");
-  const [agentResult, setAgentResult] = useState<AnyRecord | null>(null);
+  const [agentResult, setAgentResult] = useState<AgentRunResponse | null>(null);
   const [agentRunning, setAgentRunning] = useState(false);
   const [agentError, setAgentError] = useState("");
   const [chunkQuery, setChunkQuery] = useState("");
-  const [chunkResults, setChunkResults] = useState<AnyRecord[] | null>(null);
+  const [chunkResults, setChunkResults] = useState<VectorMatchItem[] | null>(null);
+  const [chunkError, setChunkError] = useState("");
   const [chunkSearching, setChunkSearching] = useState(false);
 
-  const result = (state as { result?: AnyRecord } | null)?.result ?? null;
+  useEffect(() => {
+    if (initialResult || !sha256) return;
+    let cancelled = false;
+
+    fetch(`${API_BASE_URL}/api/documents/${encodeURIComponent(sha256)}`)
+      .then(async (res) => {
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(String((errBody as { detail?: unknown }).detail ?? res.statusText));
+        }
+        return (await res.json()) as UploadResumeResponse;
+      })
+      .then((data) => {
+        if (!cancelled) setResult(data);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) setDocLoadError(e instanceof Error ? e.message : "Failed to load document");
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDoc(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialResult, sha256]);
+
+  if (loadingDoc) {
+    return (
+      <div style={{ minHeight: "calc(100vh - 62px)", background: "#0B0B0B", padding: "80px 48px" }}>
+        <p style={{ fontSize: 11, color: "#888", letterSpacing: "0.12em", textTransform: "uppercase" as const, marginBottom: 16 }}>Loading Document</p>
+        <p style={{ fontSize: 14, color: "#ccc", fontFamily: "JetBrains Mono, monospace" }}>Fetching {sha256} from ChromaDB...</p>
+      </div>
+    );
+  }
 
   if (!result) {
     return (
       <div style={{ minHeight: "calc(100vh - 62px)", background: "#0B0B0B", padding: "80px 48px" }}>
         <p style={{ fontSize: 11, color: "#888", letterSpacing: "0.12em", textTransform: "uppercase" as const, marginBottom: 24 }}>No Data</p>
-        <h1 style={{ fontSize: "clamp(2rem,4vw,4rem)", fontWeight: 900, letterSpacing: "-0.02em", marginBottom: 32 }}>No results to show.</h1>
+        <h1 style={{ fontSize: "clamp(2rem,4vw,4rem)", fontWeight: 900, letterSpacing: "-0.02em", marginBottom: 16 }}>No results to show.</h1>
+        {docLoadError && (
+          <p style={{ fontSize: 13, color: "#ef4444", fontFamily: "JetBrains Mono, monospace", marginBottom: 32 }}>
+            {docLoadError}
+          </p>
+        )}
         <Link to="/upload" style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase" as const, color: "#fff", textDecoration: "none", padding: "14px 28px", border: "1px solid #333" }}>
           &larr; Upload a Resume
         </Link>
@@ -37,20 +88,29 @@ export function ResultsPage() {
     );
   }
 
+  const documentText = result.content_text || result.content_preview || "";
+
   const runAgent = async () => {
+    if (!sha256 || !documentText) {
+      setAgentError("Document text is missing; re-upload the resume first.");
+      return;
+    }
     setAgentRunning(true);
     setAgentError("");
     try {
-      const res = await fetch(`${API}/api/run-agent`, {
+      const res = await fetch(`${API_BASE_URL}/api/run-agent`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ document_id: sha256, text: String(result.text ?? "") }),
+        body: JSON.stringify({
+          document_id: sha256,
+          document_content: documentText,
+        }),
       });
       if (!res.ok) {
-        const e = await res.json().catch(() => ({ detail: res.statusText })) as AnyRecord;
+        const e = (await res.json().catch(() => ({ detail: res.statusText }))) as { detail?: unknown };
         throw new Error(String(e.detail ?? res.statusText));
       }
-      setAgentResult(await res.json() as AnyRecord);
+      setAgentResult((await res.json()) as AgentRunResponse);
     } catch (e: unknown) {
       setAgentError(e instanceof Error ? e.message : "Unknown error");
     } finally {
@@ -61,16 +121,22 @@ export function ResultsPage() {
   const searchChunks = async () => {
     if (!chunkQuery.trim()) return;
     setChunkSearching(true);
+    setChunkError("");
     try {
-      const res = await fetch(`${API}/api/vector-preview`, {
+      const res = await fetch(`${API_BASE_URL}/api/vector-preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: chunkQuery, n_results: 5 }),
+        body: JSON.stringify({ query: chunkQuery, top_k: 5, sha256 }),
       });
-      const data = await res.json() as { results?: AnyRecord[] };
-      setChunkResults(data.results ?? []);
-    } catch {
+      if (!res.ok) {
+        const e = (await res.json().catch(() => ({ detail: res.statusText }))) as { detail?: unknown };
+        throw new Error(String(e.detail ?? res.statusText));
+      }
+      const data = (await res.json()) as VectorSearchResponse;
+      setChunkResults(data.matches ?? []);
+    } catch (e: unknown) {
       setChunkResults([]);
+      setChunkError(e instanceof Error ? e.message : "Vector search failed");
     } finally {
       setChunkSearching(false);
     }
@@ -79,6 +145,8 @@ export function ResultsPage() {
   const border = "1px solid #1a1a1a";
   const mono: React.CSSProperties = { fontFamily: "JetBrains Mono, monospace", fontSize: 12, color: "#888" };
   const kicker: React.CSSProperties = { fontSize: 11, fontWeight: 600, letterSpacing: "0.12em", textTransform: "uppercase" as const, color: "#888", marginBottom: 8 };
+
+  const extracted = agentResult?.extracted_data ?? null;
 
   return (
     <div style={{ minHeight: "calc(100vh - 62px)", background: "#0B0B0B" }}>
@@ -92,13 +160,13 @@ export function ResultsPage() {
         </div>
         <div style={{ display: "flex", gap: 32 }}>
           {[
-            ["Chunks", String(result.chunk_count ?? "—")],
-            ["Characters", String(result.char_count ?? "—")],
-            ["Collection", String(result.collection ?? "resumes")],
+            ["Chunks", String(result.total_chunks ?? "—")],
+            ["Characters", String(result.content_length ?? "—")],
+            ["Collection", String(result.collection ?? "cpis_documents")],
           ].map(([label, val]) => (
             <div key={label}>
               <p style={kicker}>{label}</p>
-              <p style={{ fontSize: 20, fontWeight: 800 }}>{String(val)}</p>
+              <p style={{ fontSize: 20, fontWeight: 800 }}>{val}</p>
             </div>
           ))}
         </div>
@@ -131,22 +199,22 @@ export function ResultsPage() {
               {([
                 ["SHA-256 Fingerprint", String(result.sha256 ?? "—")],
                 ["Filename", String(result.filename ?? "—")],
-                ["File Size", result.file_size != null ? `${(Number(result.file_size) / 1024).toFixed(1)} KB` : "—"],
-                ["Character Count", String(result.char_count ?? "—")],
-                ["Collection", String(result.collection ?? "resumes")],
-                ["Chunk Count", String(result.chunk_count ?? "—")],
+                ["File Size", result.file_size_bytes != null ? `${(result.file_size_bytes / 1024).toFixed(1)} KB` : "—"],
+                ["Pages", result.page_count != null ? String(result.page_count) : "—"],
+                ["Character Count", String(result.content_length ?? "—")],
+                ["Chunk Count", String(result.total_chunks ?? "—")],
               ] as [string, string][]).map(([label, val]) => (
                 <div key={label} style={{ background: "#0B0B0B", padding: "24px 28px" }}>
                   <p style={{ ...kicker, marginBottom: 8 }}>{label}</p>
-                  <p style={{ ...mono, color: "#fff", wordBreak: "break-all" as const }}>{String(val)}</p>
+                  <p style={{ ...mono, color: "#fff", wordBreak: "break-all" as const }}>{val}</p>
                 </div>
               ))}
             </div>
-            {Boolean(result.text) && (
+            {Boolean(documentText) && (
               <div style={{ marginTop: 40 }}>
-                <p style={{ ...kicker, marginBottom: 16 }}>Raw Extracted Text (first 1200 chars)</p>
+                <p style={{ ...kicker, marginBottom: 16 }}>Extracted &amp; Sanitized Text (first 1200 chars)</p>
                 <div style={{ background: "#0f0f0f", border, padding: "24px", ...mono, lineHeight: 1.8, whiteSpace: "pre-wrap" as const }}>
-                  {String(result.text).slice(0, 1200)}{String(result.text).length > 1200 ? "\n\n[... truncated]" : ""}
+                  {documentText.slice(0, 1200)}{documentText.length > 1200 ? "\n\n[... truncated]" : ""}
                 </div>
               </div>
             )}
@@ -157,7 +225,7 @@ export function ResultsPage() {
         {tab === "phase2" && (
           <div style={{ maxWidth: 900 }}>
             <h2 style={{ fontSize: "clamp(2rem,3vw,3.5rem)", fontWeight: 900, letterSpacing: "-0.02em", marginBottom: 16 }}>Chunks indexed in ChromaDB.</h2>
-            <p style={{ fontSize: 14, color: "#888", marginBottom: 48 }}>{String(result.chunk_count ?? 0)} chunks stored — test semantic search below.</p>
+            <p style={{ fontSize: 14, color: "#888", marginBottom: 48 }}>{String(result.total_chunks ?? 0)} chunks stored — test semantic search below.</p>
             <div style={{ display: "flex", gap: 0, marginBottom: 8 }}>
               <input value={chunkQuery} onChange={(e) => setChunkQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && searchChunks()}
                 placeholder="Type a query — e.g. 'Python experience'"
@@ -168,15 +236,20 @@ export function ResultsPage() {
               </button>
             </div>
             <p style={{ fontSize: 11, color: "#555", marginBottom: 40 }}>Cosine similarity lookup against the indexed document chunks.</p>
-            {chunkResults?.length === 0 && <p style={{ fontSize: 13, color: "#888" }}>No results returned.</p>}
+            {chunkError && <p style={{ fontSize: 13, color: "#ef4444", fontFamily: "JetBrains Mono, monospace", marginBottom: 24 }}>Error: {chunkError}</p>}
+            {chunkResults?.length === 0 && !chunkError && <p style={{ fontSize: 13, color: "#888" }}>No results returned.</p>}
             {chunkResults?.map((r, i) => (
-              <div key={i} style={{ borderTop: "1px solid #1a1a1a", paddingTop: 24, marginBottom: 24 }}>
+              <div key={r.id || i} style={{ borderTop: "1px solid #1a1a1a", paddingTop: 24, marginBottom: 24 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
-                  <p style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" as const, color: "#2200FF" }}>Chunk #{i + 1}</p>
-                  <p style={{ ...mono, color: "#888" }}>Score: {typeof r.distance === "number" ? (1 - r.distance).toFixed(4) : "—"}</p>
+                  <p style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" as const, color: "#2200FF" }}>
+                    Chunk #{i + 1} {r.metadata?.chunk_index != null ? `(index ${String(r.metadata.chunk_index)})` : ""}
+                  </p>
+                  <p style={{ ...mono, color: "#888" }}>
+                    Score: {typeof r.score === "number" ? r.score.toFixed(4) : typeof r.distance === "number" ? (1 - r.distance).toFixed(4) : "—"}
+                  </p>
                 </div>
                 <p style={{ ...mono, lineHeight: 1.8, whiteSpace: "pre-wrap" as const, color: "#ccc" }}>
-                  {String(r.document ?? r.text ?? "").slice(0, 400)}
+                  {r.text.slice(0, 400)}
                 </p>
               </div>
             ))}
@@ -186,8 +259,8 @@ export function ResultsPage() {
         {/* Phase 3 */}
         {tab === "phase3" && (
           <div style={{ maxWidth: 900 }}>
-            <h2 style={{ fontSize: "clamp(2rem,3vw,3.5rem)", fontWeight: 900, letterSpacing: "-0.02em", marginBottom: 16 }}>Agentic extraction & matching.</h2>
-            <p style={{ fontSize: 14, color: "#888", marginBottom: 40 }}>LangGraph pipeline: classify → extract → validate → match. Up to 3 self-correction cycles.</p>
+            <h2 style={{ fontSize: "clamp(2rem,3vw,3.5rem)", fontWeight: 900, letterSpacing: "-0.02em", marginBottom: 16 }}>Agentic extraction &amp; matching.</h2>
+            <p style={{ fontSize: 14, color: "#888", marginBottom: 40 }}>LangGraph pipeline: classify &rarr; extract &rarr; validate (with self-correction) &rarr; match. Up to 3 revision cycles.</p>
             {!agentResult && !agentRunning && (
               <button onClick={runAgent} style={{ background: "#2200FF", color: "#fff", border: "none", cursor: "pointer", fontSize: 12, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" as const, padding: "16px 40px", marginBottom: 48 }}>
                 Execute Agent Workflow &rarr;
@@ -204,45 +277,111 @@ export function ResultsPage() {
             {agentError && <p style={{ fontSize: 13, color: "#ef4444", fontFamily: "JetBrains Mono, monospace", marginBottom: 24 }}>Error: {agentError}</p>}
             {agentResult && (
               <>
-                {Boolean(agentResult.candidate) && (
+                <div style={{ display: "flex", gap: 32, marginBottom: 32, padding: "20px 24px", border }}>
+                  <div>
+                    <p style={kicker}>Classification</p>
+                    <p style={{ fontSize: 15, fontWeight: 700, color: agentResult.is_resume ? "#22c55e" : "#ef4444" }}>
+                      {agentResult.is_resume ? "Valid Resume" : "Not a Resume"}
+                    </p>
+                  </div>
+                  <div>
+                    <p style={kicker}>Revision Cycles</p>
+                    <p style={{ fontSize: 15, fontWeight: 700 }}>{agentResult.revision_count}</p>
+                  </div>
+                  <div>
+                    <p style={kicker}>Validation Errors</p>
+                    <p style={{ fontSize: 15, fontWeight: 700, color: agentResult.validation_errors.length ? "#f59e0b" : "#22c55e" }}>
+                      {agentResult.validation_errors.length}
+                    </p>
+                  </div>
+                </div>
+
+                {agentResult.validation_errors.length > 0 && (
+                  <div style={{ marginBottom: 32, padding: "16px 20px", border: "1px solid #5c3a00", background: "rgba(245, 158, 11, 0.06)" }}>
+                    <p style={{ ...kicker, color: "#f59e0b" }}>Remaining Validation Warnings</p>
+                    {agentResult.validation_errors.map((err, idx) => (
+                      <p key={idx} style={{ ...mono, color: "#fbbf24" }}>• {err}</p>
+                    ))}
+                  </div>
+                )}
+
+                {extracted && (
                   <div style={{ marginBottom: 48 }}>
                     <p style={{ ...kicker, marginBottom: 16 }}>Extracted Candidate Profile</p>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "1px", background: "#1a1a1a", marginBottom: 24 }}>
-                      {Object.entries(agentResult.candidate as AnyRecord).slice(0, 6).map(([k, v]) => (
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1px", background: "#1a1a1a", marginBottom: 24 }}>
+                      {([
+                        ["Name", extracted.personal_info?.name ?? "—"],
+                        ["Email", extracted.personal_info?.email ?? "—"],
+                        ["Phone", extracted.personal_info?.phone ?? "—"],
+                        ["Location", extracted.personal_info?.location ?? "—"],
+                      ] as [string, string][]).map(([k, v]) => (
                         <div key={k} style={{ background: "#0B0B0B", padding: "20px 24px" }}>
-                          <p style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" as const, color: "#555", marginBottom: 6 }}>{k.replace(/_/g, " ")}</p>
-                          <p style={{ fontSize: 13, color: "#fff", fontFamily: "JetBrains Mono, monospace", wordBreak: "break-all" as const }}>
-                            {Array.isArray(v) ? (v as unknown[]).join(", ") : String(v ?? "—").slice(0, 80)}
-                          </p>
+                          <p style={{ fontSize: 10, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" as const, color: "#555", marginBottom: 6 }}>{k}</p>
+                          <p style={{ fontSize: 13, color: "#fff", fontFamily: "JetBrains Mono, monospace", wordBreak: "break-all" as const }}>{v}</p>
                         </div>
                       ))}
                     </div>
+
+                    {extracted.skills.length > 0 && (
+                      <div style={{ marginBottom: 24 }}>
+                        <p style={{ ...kicker, marginBottom: 12 }}>Extracted Skills ({extracted.skills.length})</p>
+                        <div style={{ display: "flex", flexWrap: "wrap" as const, gap: 8 }}>
+                          {extracted.skills.map((skill) => (
+                            <span key={skill} style={{ border: "1px solid #222", padding: "6px 12px", fontSize: 12, fontFamily: "JetBrains Mono, monospace", color: "#ddd" }}>
+                              {skill}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {extracted.experience.length > 0 && (
+                      <div style={{ marginBottom: 24 }}>
+                        <p style={{ ...kicker, marginBottom: 12 }}>Experience</p>
+                        {extracted.experience.map((exp, idx) => (
+                          <div key={idx} style={{ borderTop: border, padding: "16px 0" }}>
+                            <p style={{ fontSize: 15, fontWeight: 700 }}>
+                              {exp.job_title ?? "Role"} {exp.company ? `— ${exp.company}` : ""}
+                            </p>
+                            {exp.duration && <p style={{ ...mono, marginTop: 4 }}>{exp.duration}</p>}
+                            {exp.description && <p style={{ fontSize: 13, color: "#aaa", marginTop: 8, lineHeight: 1.6 }}>{exp.description}</p>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
-                {Array.isArray(agentResult.matches) && (agentResult.matches as AnyRecord[]).length > 0 && (
+
+                {agentResult.matched_jobs.length > 0 ? (
                   <div>
                     <p style={{ ...kicker, marginBottom: 24 }}>Matched Roles — Ranked by Relevance</p>
-                    {(agentResult.matches as AnyRecord[]).map((job, i) => (
-                      <div key={i} style={{ borderTop: "1px solid #1a1a1a", padding: "28px 0", display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                    {agentResult.matched_jobs.map((job, i) => (
+                      <div key={job.job_id || i} style={{ borderTop: border, padding: "28px 0", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 24 }}>
                         <div>
-                          <p style={{ fontSize: 18, fontWeight: 800, marginBottom: 8 }}>{String(job.title ?? job.role ?? "Role")}</p>
-                          <p style={{ fontSize: 13, color: "#888" }}>{String(job.company ?? "")} {job.location ? `— ${String(job.location)}` : ""}</p>
+                          <p style={{ fontSize: 18, fontWeight: 800, marginBottom: 8 }}>{job.job_title ?? "Matched Role"}</p>
+                          <p style={{ fontSize: 13, color: "#888", marginBottom: 8 }}>{job.company ?? ""}</p>
+                          {job.explanation && <p style={{ fontSize: 13, color: "#ccc", lineHeight: 1.6 }}>{job.explanation}</p>}
                         </div>
-                        <div style={{ textAlign: "right" as const }}>
+                        <div style={{ textAlign: "right" as const, flexShrink: 0 }}>
                           <p style={{ fontSize: 28, fontWeight: 900, color: "#2200FF" }}>
-                            {typeof job.score === "number" ? `${Math.round(job.score * 100)}%` : "—"}
+                            {`${Math.round(job.score * 100)}%`}
                           </p>
                           <p style={{ fontSize: 11, color: "#555", letterSpacing: "0.08em", textTransform: "uppercase" as const }}>match</p>
                         </div>
                       </div>
                     ))}
                   </div>
+                ) : (
+                  <p style={{ fontSize: 13, color: "#666", borderTop: border, paddingTop: 24 }}>
+                    No indexed jobs found in ChromaDB collection &ldquo;jobs&rdquo; yet.
+                  </p>
                 )}
-                <details style={{ marginTop: 48, borderTop: "1px solid #1a1a1a", paddingTop: 24 }}>
+
+                <details style={{ marginTop: 48, borderTop: border, paddingTop: 24 }}>
                   <summary style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.12em", textTransform: "uppercase" as const, color: "#888", cursor: "pointer", marginBottom: 16 }}>
                     View Raw Agent Response
                   </summary>
-                  <pre style={{ background: "#0f0f0f", border: "1px solid #1a1a1a", padding: 24, fontSize: 11, fontFamily: "JetBrains Mono, monospace", color: "#888", overflowX: "auto" as const, lineHeight: 1.8 }}>
+                  <pre style={{ background: "#0f0f0f", border, padding: 24, fontSize: 11, fontFamily: "JetBrains Mono, monospace", color: "#888", overflowX: "auto" as const, lineHeight: 1.8 }}>
                     {JSON.stringify(agentResult, null, 2)}
                   </pre>
                 </details>
@@ -254,5 +393,3 @@ export function ResultsPage() {
     </div>
   );
 }
-
-
