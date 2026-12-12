@@ -36,11 +36,16 @@ class ResearchAgentState(TypedDict):
 
 
 def _extract_json_object(raw_text: str) -> Dict[str, Any]:
-    """Parse JSON even if wrapped in markdown code fences."""
+    """Parse JSON even if wrapped in markdown code fences or prose."""
     cleaned = raw_text.strip()
     fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.DOTALL)
     if fence_match:
         cleaned = fence_match.group(1)
+    else:
+        first_brace = cleaned.find("{")
+        last_brace = cleaned.rfind("}")
+        if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+            cleaned = cleaned[first_brace : last_brace + 1]
     return json.loads(cleaned)
 
 
@@ -179,19 +184,39 @@ def research_company(state: ResearchAgentState) -> Dict[str, Any]:
                 tools=[types.Tool(google_search=types.GoogleSearch())],
             ),
         )
-        parsed = _extract_json_object(response.text)
         sources = _extract_grounding_sources(response)
 
-        brief = CompanyResearchBrief(
-            company=str(parsed.get("company") or company),
-            role_title=str(parsed.get("role_title") or role_title),
-            salary_estimate=str(parsed.get("salary_estimate") or "Not publicly disclosed"),
-            interview_difficulty=str(parsed.get("interview_difficulty") or "Medium"),
-            interview_rounds=[str(x) for x in (parsed.get("interview_rounds") or [])],
-            likely_questions=[str(x) for x in (parsed.get("likely_questions") or [])],
-            prep_plan=[str(x) for x in (parsed.get("prep_plan") or [])],
-            sources=sources,
-        )
+        try:
+            parsed = _extract_json_object(response.text or "")
+            brief = CompanyResearchBrief(
+                company=str(parsed.get("company") or company),
+                role_title=str(parsed.get("role_title") or role_title),
+                salary_estimate=str(parsed.get("salary_estimate") or "Not publicly disclosed"),
+                interview_difficulty=str(parsed.get("interview_difficulty") or "Medium"),
+                interview_rounds=[str(x) for x in (parsed.get("interview_rounds") or [])],
+                likely_questions=[str(x) for x in (parsed.get("likely_questions") or [])],
+                prep_plan=[str(x) for x in (parsed.get("prep_plan") or [])],
+                sources=sources,
+            )
+        except Exception as parse_err:
+            logger.warning(
+                f"Grounded search response was not valid JSON ({parse_err}); running structured extraction fallback."
+            )
+            structure_prompt = (
+                f"Convert the following company research notes for '{role_title}' at '{company}' "
+                f"into the requested JSON schema.\n\nResearch Notes:\n{response.text}"
+            )
+            structured_resp = client.models.generate_content(
+                model=settings.GEMINI_MODEL,
+                contents=structure_prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=CompanyResearchBrief,
+                ),
+            )
+            structured_brief = CompanyResearchBrief.model_validate_json(structured_resp.text)
+            brief = structured_brief.model_copy(update={"sources": sources})
+
         return {"research_brief": brief}
     except Exception as e:
         logger.error(f"Web-grounded company research failed: {e}")

@@ -155,3 +155,69 @@ def test_answer_prep_question_grounded(mock_client_cls, mock_store_cls, mock_gem
         question="How should I pitch my backend experience?",
     )
     assert "FastAPI" in reply
+
+
+@patch("src.agents.research_nodes.ChromaVectorStore")
+@patch("src.agents.research_nodes.genai.Client")
+def test_role_research_structured_fallback_when_search_returns_prose(
+    mock_client_cls, mock_store_cls, mock_gemini_key
+):
+    """Verify 2-step structured extraction fallback when grounded search returns non-JSON prose."""
+    mock_store = MagicMock()
+    mock_store.similarity_search_with_scores.return_value = []
+    mock_store_cls.return_value = mock_store
+
+    fit_response = MagicMock()
+    fit_response.text = json.dumps({
+        "fit_score": 0.78,
+        "matching_skills": ["Python"],
+        "missing_skills": ["Go"],
+        "tailoring_tips": ["Emphasize distributed systems."],
+        "summary": "Solid backend fit.",
+    })
+
+    prose_search_response = MagicMock()
+    prose_search_response.text = (
+        "Based on recent reports, Stripe Backend Engineers earn $180k-$225k and face a Hard system design loop."
+    )
+    prose_search_response.candidates = [
+        SimpleNamespace(
+            grounding_metadata=SimpleNamespace(
+                grounding_chunks=[
+                    SimpleNamespace(web=SimpleNamespace(title="Glassdoor", uri="https://glassdoor.com/stripe"))
+                ]
+            )
+        )
+    ]
+
+    structured_fallback_response = MagicMock()
+    structured_fallback_response.text = json.dumps({
+        "company": "Stripe",
+        "role_title": "Backend Engineer",
+        "salary_estimate": "$180k - $225k",
+        "interview_difficulty": "Hard",
+        "interview_rounds": ["System Design", "Integration"],
+        "likely_questions": ["Design a payment ledger."],
+        "prep_plan": ["Review Stripe API reliability patterns."],
+        "sources": [],
+    })
+
+    mock_client = MagicMock()
+    mock_client.models.generate_content.side_effect = [
+        fit_response,
+        prose_search_response,
+        structured_fallback_response,
+    ]
+    mock_client_cls.return_value = mock_client
+
+    state = run_role_research_pipeline(
+        resume_sha256="sha_abc",
+        resume_text="Python backend engineer.",
+        company="Stripe",
+        role_title="Backend Engineer",
+        job_description="Go and Python backend APIs.",
+    )
+
+    assert state["research_brief"] is not None
+    assert state["research_brief"].salary_estimate == "$180k - $225k"
+    assert state["research_brief"].sources[0].url == "https://glassdoor.com/stripe"

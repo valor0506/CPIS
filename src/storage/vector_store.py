@@ -19,43 +19,48 @@ logger = setup_logger("vector_store")
 
 
 class EmbeddingsProvider:
-    """Wrapper to provide embeddings using Google Gemini API or local sentence-transformers."""
+    """Wrapper to provide embeddings using local sentence-transformers or Google Gemini API."""
 
     def __init__(
         self,
         gemini_api_key: Optional[str] = None,
-        embedding_model: str = "models/text-embedding-004",
+        embedding_model: str = "gemini-embedding-001",
+        provider: str = "local",
     ) -> None:
         """Initialize the embeddings provider.
 
-        If gemini_api_key is provided, use Google Generative AI embeddings (cloud).
-        Otherwise, fall back to local sentence-transformers (offline).
+        Defaults to local sentence-transformers (384-dim) so adding GEMINI_API_KEY
+        for LLM calls never causes ChromaDB dimension mismatches. Set
+        provider="gemini" (with a valid gemini_api_key) to use Gemini embeddings.
         """
+        self.provider = (provider or "local").lower()
         self.gemini_api_key = gemini_api_key
         self.embedding_model = embedding_model
         self._local_model = None
         self._genai_client = None
 
-        if not self.gemini_api_key:
-            logger.info("No GEMINI_API_KEY found. Initializing local SentenceTransformer (all-MiniLM-L6-v2)...")
+        if self.provider == "gemini" and self.gemini_api_key:
+            logger.info(f"Using Google GenAI Embeddings ({self.embedding_model})...")
+            from google import genai
+
+            self._genai_client = genai.Client(api_key=self.gemini_api_key)
+        else:
+            if self.provider == "gemini" and not self.gemini_api_key:
+                logger.warning("EMBEDDING_PROVIDER=gemini set without GEMINI_API_KEY; falling back to local.")
+            logger.info("Initializing local SentenceTransformer (all-MiniLM-L6-v2)...")
             from sentence_transformers import SentenceTransformer
 
             try:
                 self._local_model = SentenceTransformer("all-MiniLM-L6-v2", local_files_only=True)
             except Exception:
                 self._local_model = SentenceTransformer("all-MiniLM-L6-v2")
-        else:
-            logger.info(f"GEMINI_API_KEY found. Using Google GenAI Embeddings ({self.embedding_model})...")
-            from google import genai
-
-            self._genai_client = genai.Client(api_key=self.gemini_api_key)
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         """Generate embeddings for a list of document texts."""
         if not texts:
             return []
 
-        if self.gemini_api_key:
+        if self._genai_client is not None:
             try:
                 from google.genai import types
 
@@ -78,7 +83,7 @@ class EmbeddingsProvider:
 
     def embed_query(self, text: str) -> List[float]:
         """Generate embedding for a single query text."""
-        if self.gemini_api_key:
+        if self._genai_client is not None:
             try:
                 from google.genai import types
 
@@ -134,6 +139,7 @@ class ChromaVectorStore(BaseVectorStore):
         self.embeddings_provider = EmbeddingsProvider(
             gemini_api_key=self.settings.GEMINI_API_KEY,
             embedding_model=self.settings.GEMINI_EMBEDDING_MODEL,
+            provider=getattr(self.settings, "EMBEDDING_PROVIDER", "local"),
         )
         self.collection = self.client.get_or_create_collection(
             name=collection_name,

@@ -38,7 +38,8 @@ class Settings(BaseModel):
     # API Keys & Third-party integrations
     GEMINI_API_KEY: Optional[str] = Field(default=None)
     GEMINI_MODEL: str = Field(default="gemini-2.5-flash")
-    GEMINI_EMBEDDING_MODEL: str = Field(default="models/text-embedding-004")
+    EMBEDDING_PROVIDER: str = Field(default="local")
+    GEMINI_EMBEDDING_MODEL: str = Field(default="gemini-embedding-001")
     GOOGLE_SHEETS_SPREADSHEET_ID: Optional[str] = Field(default=None)
     GOOGLE_SHEETS_TAB_NAME: str = Field(default="Applications")
     GOOGLE_APPLICATION_CREDENTIALS: Optional[str] = Field(default=None)
@@ -72,7 +73,8 @@ def get_settings() -> Settings:
                 "MAX_REVISION_COUNT": int(os.getenv("MAX_REVISION_COUNT", "3")),
                 "GEMINI_API_KEY": os.getenv("GEMINI_API_KEY"),
                 "GEMINI_MODEL": os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-                "GEMINI_EMBEDDING_MODEL": os.getenv("GEMINI_EMBEDDING_MODEL", "models/text-embedding-004"),
+                "EMBEDDING_PROVIDER": os.getenv("EMBEDDING_PROVIDER", "local").lower(),
+                "GEMINI_EMBEDDING_MODEL": os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001"),
                 "GOOGLE_SHEETS_SPREADSHEET_ID": os.getenv("GOOGLE_SHEETS_SPREADSHEET_ID"),
                 "GOOGLE_SHEETS_TAB_NAME": os.getenv("GOOGLE_SHEETS_TAB_NAME", "Applications"),
                 "GOOGLE_APPLICATION_CREDENTIALS": os.getenv("GOOGLE_APPLICATION_CREDENTIALS"),

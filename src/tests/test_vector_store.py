@@ -67,3 +67,15 @@ def test_chroma_vector_store_flow(temp_chroma_dir):
     results_post_delete = store.similarity_search("fox dog jumping", k=2)
     for res in results_post_delete:
         assert res.metadata["sha256"] != "hash_fox"
+
+
+def test_embeddings_stay_local_by_default_even_with_gemini_key(temp_chroma_dir):
+    """Verify EMBEDDING_PROVIDER=local prevents 384 vs 768 dimension mismatch when GEMINI_API_KEY is set."""
+    test_settings = Settings(
+        VECTOR_DB_PATH=str(Path(temp_chroma_dir) / "chroma_local"),
+        GEMINI_API_KEY="some_live_key_for_llm_only",
+        EMBEDDING_PROVIDER="local",
+    )
+    store = ChromaVectorStore(collection_name="local_default_col", settings=test_settings)
+    assert store.embeddings_provider._genai_client is None
+    assert store.embeddings_provider._local_model is not None

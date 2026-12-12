@@ -4,10 +4,8 @@ import json
 from unittest.mock import MagicMock, patch
 import pytest
 
-from src.core.config.config import Settings
 from src.core.exceptions.exceptions import AgentException
 from src.agents.graph import run_agentic_pipeline
-from src.models.schemas.schemas import DocumentChunk
 
 
 @pytest.fixture
@@ -21,26 +19,9 @@ def mock_settings(monkeypatch):
     reset_settings()
 
 
-@pytest.fixture
-def mock_vector_store():
-    """Mock the ChromaVectorStore to avoid disk writes and return dummy jobs."""
-    with patch("src.agents.nodes.ChromaVectorStore") as mock_cls:
-        mock_instance = MagicMock()
-        
-        # Mock matching jobs chunks
-        chunk = DocumentChunk(
-            id="job_chunk_1",
-            text="We are looking for a Python Software Engineer with Machine Learning experience.",
-            metadata={"job_title": "Python Engineer", "company": "TechCorp"}
-        )
-        mock_instance.similarity_search.return_value = [chunk]
-        mock_cls.return_value = mock_instance
-        yield mock_instance
-
-
 @patch("src.agents.nodes.genai.Client")
-def test_agent_success_flow(mock_client_cls, mock_settings, mock_vector_store):
-    """Verify that the agent extracts, validates, and matches jobs successfully without retries."""
+def test_agent_success_flow(mock_client_cls, mock_settings):
+    """Verify that the agent classifies, extracts, and validates successfully without retries."""
     # Set up mock response
     mock_class_response = MagicMock()
     mock_class_response.text = '{"is_resume": true}'
@@ -88,15 +69,11 @@ def test_agent_success_flow(mock_client_cls, mock_settings, mock_vector_store):
     assert final_state["extracted_data"].personal_info.name == "John Doe"
     assert final_state["extracted_data"].personal_info.email == "john.doe@gmail.com"
     assert "Python" in final_state["extracted_data"].skills
-    
-    # Assert job matching ran
-    assert len(final_state["matched_jobs"]) == 1
-    assert final_state["matched_jobs"][0].job_title == "Python Engineer"
-    assert final_state["matched_jobs"][0].score == 0.5  # Fallback score since Gemini wasn't fully mocked for scoring
+    assert final_state["matched_jobs"] == []
 
 
 @patch("src.agents.nodes.genai.Client")
-def test_agent_self_correction_loop(mock_client_cls, mock_settings, mock_vector_store):
+def test_agent_self_correction_loop(mock_client_cls, mock_settings):
     """Verify that the agent loops back to self-correct when validation errors occur."""
     mock_client = MagicMock()
     
@@ -149,7 +126,7 @@ def test_agent_self_correction_loop(mock_client_cls, mock_settings, mock_vector_
 
 
 @patch("src.agents.nodes.genai.Client")
-def test_agent_max_revisions_termination(mock_client_cls, mock_settings, mock_vector_store):
+def test_agent_max_revisions_termination(mock_client_cls, mock_settings):
     """Verify that the agent exits the self-correction cycle after reaching max revisions."""
     mock_client = MagicMock()
     
